@@ -44,6 +44,16 @@ $env:VCM_CACHE_DIR = "$env:USERPROFILE\.cache\video-context-mcp"
 
 `winget install Gyan.FFmpeg` stalled at a 0-byte download on this network and was abandoned; do not add it as a hard dependency.
 
+If you do need a system ffmpeg, note the measured throughput on this link (15-second samples, same 17 MB asset):
+
+| Path | Speed |
+|---|---|
+| direct from GitHub releases | ~16 KB/s |
+| through local proxy (127.0.0.1:7897) | ~288 KB/s (18x) |
+| gyan.dev direct | ~7 KB/s |
+
+Node's built-in `fetch` does not read the system proxy. Set `HTTPS_PROXY` / `HTTP_PROXY` **and** `NODE_USE_ENV_PROXY=1` before running `video-context-mcp setup`, otherwise provisioning crawls or appears to hang at 0%.
+
 ## 4. Upstream defaults are English-first (verify, do not assume)
 
 From `doctor --json` on a fresh install:

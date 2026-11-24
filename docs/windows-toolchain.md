@@ -1,0 +1,85 @@
+# Windows toolchain findings (measured 2026-11-25)
+
+Hard-won facts from getting `video-context-mcp` (v0.8.0) to accept a locally supplied ffmpeg/ffprobe on a machine with a slow GitHub link.
+
+## 1. The server validates the ffmpeg **version string** against a pinned constant
+
+`dist/runtime/manifest.js`:
+
+```js
+const FF_VERSION = '8.1.2';
+const windowsFfmpeg = {
+  id: `ffmpeg-${FF_VERSION}-win32-x64`,
+  url: `https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-${FF_VERSION}-essentials_build.zip`,
+  ...
+  versionPattern: `version ${FF_VERSION.replaceAll('.', '\\.')}`,
+};
+```
+
+`healthCheck()` runs `ffmpeg -version` and rejects anything whose output does not match `version 8\.1\.2`:
+
+```js
+if (executable.versionPattern && !new RegExp(executable.versionPattern, 'i').test(output)) {
+  throw new Error('reported an unexpected version');
+}
+```
+
+**Consequence.** A perfectly working ffmpeg 9.x or a git master build (e.g. `N-129267-g9ec5cf1aac`) is reported as `invalid` with the misleading message *"the version/capability check did not complete successfully"*. The binary is fine; only the version string is wrong.
+
+The `VCM_FFMPEG_BIN` override does **not** bypass this check — only `resolveExternal()` with an empty `versionPattern` does, and `doctorTool()` still uses the pinned pattern whenever an artifact exists for the platform.
+
+**Workaround that works:** provide exactly the pinned version, i.e. ffmpeg **8.1.2** essentials build.
+
+## 2. gyan.dev is effectively unreachable from this network
+
+| Source | Measured |
+|---|---|
+| `gyan.dev/.../ffmpeg-release-essentials.zip` direct | ~7 KB/s (0.09 MB in 12s) |
+| same, through local proxy | ~24 KB/s |
+| `ffmpeg-8.1.2-essentials_build.zip` from gyan.dev via proxy | **HTTP 404** — the versioned package path is gone once a newer release ships |
+| GitHub releases (GyanD/codexffmpeg) direct | ~16 KB/s |
+| same, via `gh-proxy.com` | ~52 KB/s–17 MB/s depending on chunk |
+| `codeload`/`npm registry`/`hf-mirror.com` | fast (~1 MB/s+) |
+
+**Working download for the pinned build:**
+
+```powershell
+curl.exe -L --retry 10 --retry-all-errors -o ff812.zip `
+  "https://gh-proxy.com/https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip"
+```
+
+## 3. Node's fetch ignores the system proxy
+
+`video-context-mcp setup` uses Node's own HTTP client. On a machine where the system proxy is `127.0.0.1:7897`:
+
+```powershell
+$env:HTTP_PROXY  = 'http://127.0.0.1:7897'
+$env:HTTPS_PROXY = 'http://127.0.0.1:7897'
+$env:NODE_USE_ENV_PROXY = '1'
+```
+
+Without `NODE_USE_ENV_PROXY=1`, provisioning sits at 0–10% indefinitely and looks like a hang. Even with it, a large asset over this link is minutes-to-never.
+
+## 4. npm 11 silently skips postinstall
+
+```
+npm warn allow-scripts   onnxruntime-node@1.21.0 (postinstall: node ./script/install)
+npm warn allow-scripts   better-sqlite3@12.11.1 (install: prebuild-install || node-gyp rebuild --release)
+```
+
+Exit code is 0, but `onnxruntime-node` never fetches its native binding. Verify:
+
+```powershell
+Get-ChildItem "$env:APPDATA\npm\node_modules\@smallthinkingmachines\video-context-mcp\node_modules\onnxruntime-node\bin" -Directory
+# must contain: napi-v3, and under it win32/
+```
+
+Fix: reinstall with `--allow-scripts=better-sqlite3,onnxruntime-node,tesseract.js`.
+
+## 5. npmmirror lacks the tarball
+
+`registry=https://registry.npmmirror.com` returns 404 for `@smallthinkingmachines/video-context-mcp@0.8.0` even though `npm view` lists the version. Install with `--registry=https://registry.npmjs.org`.
+
+## 6. `-l auto` and OCR language are hardcoded
+
+`dist/pipeline/whisper.js` pushes `-l auto`; `dist/pipeline/ocr.js` calls `createWorker('eng', ...)`. Neither is configurable by environment variable, which is why this project carries a two-line patch policy (see `patches/README.md`).
