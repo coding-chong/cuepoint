@@ -28,7 +28,16 @@ if (executable.versionPattern && !new RegExp(executable.versionPattern, 'i').tes
 
 The `VCM_FFMPEG_BIN` override does **not** bypass this check — only `resolveExternal()` with an empty `versionPattern` does, and `doctorTool()` still uses the pinned pattern whenever an artifact exists for the platform.
 
-**Workaround that works:** provide exactly the pinned version, i.e. ffmpeg **8.1.2** essentials build.
+**Workaround that works:** provide exactly the pinned version, i.e. ffmpeg **8.1.2** essentials build. Verified end to end:
+
+```
+$env:VCM_FFMPEG_BIN  = tools\bin\ffmpeg.exe    # 8.1.2-essentials_build
+$env:VCM_FFPROBE_BIN = tools\bin\ffprobe.exe
+$env:VCM_YTDLP_BIN   = tools\bin\yt-dlp.exe    # 2026.06.09
+video-context-mcp doctor --json   ->  "ready": true
+```
+
+All three must be overridden; leaving any one on `managed` makes `ready` false and hangs provisioning.
 
 ## 2. gyan.dev is effectively unreachable from this network
 
