@@ -1,0 +1,19 @@
+{
+  "name": "video-context",
+  "version": "1.0.0",
+  "description": "**Transcript-first video understanding for AI agents: read the words, then look only at the frames that matter.**",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@ffmpeg-installer/win32-x64": "^4.1.0"
+  }
+}
