@@ -1,6 +1,6 @@
-# video-context
+# cuepoint
 
-**Transcript-first video understanding for AI agents: read the words, then look only at the frames that matter.**
+**Read the words. Look at the frame.** — transcript-first video evidence for AI agents.
 
 Most "AI watches video" tools sample 1 frame per second and push everything into the context window. At the documented ~258 tokens/frame (+ ~5 tokens/s timestamps, + 32 tokens/s audio) that is roughly **300 tokens per second of video — about 1.04M tokens for one hour**. The result is four predictable failures:
 
@@ -10,6 +10,8 @@ Most "AI watches video" tools sample 1 frame per second and push everything into
 4. **Deixis blindness** — the speaker says "look here", and a vision-only model never heard it.
 
 This project takes the opposite route: build a **timestamped transcript index first**, then retrieve **only the frames the question actually needs**.
+
+The name is the mechanism: a *cue* (the line of dialogue that points at the screen) resolves to a *point* (a timestamp), and the frame at that point is what gets looked at.
 
 ```
 video ──> audio ──> ASR (multilingual ggml, explicit language)
@@ -23,7 +25,7 @@ video ──> audio ──> ASR (multilingual ggml, explicit language)
 
 ## Status
 
-Early. Implementation in progress.
+Early. Toolchain verified; implementation in progress.
 
 ## Hardware note
 
@@ -37,8 +39,19 @@ ASR and indexing run locally on CPU; visual reasoning runs on a cloud VLM and re
 ## Dependencies
 
 - Node.js >= 22
-- ffmpeg (system copy for validation scripts; the bundled MCP server also prefetches its own)
+- ffmpeg 8.1.2 + ffprobe 8.1.2 + yt-dlp 2026.06.09 (`scripts/fetch-ffmpeg-win.ps1` pins and fetches these)
 - A vision-capable LLM endpoint
+
+See [docs/windows-toolchain.md](docs/windows-toolchain.md) for why those exact versions are pinned and how to fetch them behind a slow link.
+
+## Documentation
+
+| File | Contents |
+|---|---|
+| [docs/decisions.md](docs/decisions.md) | ADRs: why transcript-first, why a two-line patch whitelist, model choices |
+| [docs/windows-toolchain.md](docs/windows-toolchain.md) | ffmpeg version pin, measured download speeds, npm postinstall trap |
+| [docs/install-windows.md](docs/install-windows.md) | install traps hit on Windows 11 |
+| [patches/README.md](patches/README.md) | the two permitted source patches |
 
 ## License
 
