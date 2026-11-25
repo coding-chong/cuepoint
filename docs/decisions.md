@@ -35,7 +35,7 @@ if (!isEnglishOnlyModel(modelPath)) args.push('-l', 'auto');
 
 There is no `--prompt` and no `--vad`, and `config.js` exposes no pass-through variable for extra argv, so reaching those flags means editing the array itself. `whisper-cli` does support both (`cli.cpp:188`, `cli.cpp:202` in v1.7.6). Hence four lines, not two — still a patch, still not a fork.
 
-**P3 caveat.** `--prompt` is capped at `n_text_ctx/2` (224 tokens for multilingual models) and is only injected at `seek == 0`, i.e. the first 30-second window. Do not expect it to fix terminology for the remaining 59 minutes of a one-hour video.
+**P3 caveat.** `--prompt` is capped at `n_text_ctx/2` (224 tokens for multilingual models). On v1.7.6 it is injected only at `seek == 0` — the first 30-second window — so it fixes terminology for 0.8% of a one-hour video. Adding `--carry-initial-prompt` (present from v1.8.1, `cli.cpp:200` in v1.9.0) is what makes P3 worth doing at all; see D9.
 
 **P4 caveat.** `--vad` re-segments audio by voice activity and stitches results back with `t_offset`. Segment boundaries shift, and a two-word interjection ("look here") can be classified as non-speech and dropped — which is precisely the cue this project depends on. Measure timestamp drift before trusting it.
 
@@ -67,7 +67,7 @@ The counter-argument is that turbo's 128 mel bins (vs 80) and its larger trainin
 
 **Decision.** Do not pre-commit. Run both through the same anchor-word measurement (30 glossary terms such as `useEffect`, `pnpm`, `EACCES`, `manifest.js`, ≥80% recall required) and the same RTF budget (a one-hour video must transcribe in ≤20 minutes). If turbo's recall is not clearly higher, it is out.
 
-**Unverified blocker.** whisper.cpp publishes no Windows x64 build after v1.7.6, and turbo shipped a month after that tag; whether v1.7.6's ggml graph accepts turbo's 128 mel bins is untested. If it does not, the turbo line is closed regardless of the numbers.
+**Blocker that turned out not to exist.** An earlier draft claimed v1.7.6 predated turbo and might not load its 128 mel bins. Wrong on the date: v1.7.6 is 2025-06-25, turbo support merged in v1.7.1 on 2024-10-07, and x64 binaries ship well past v1.7.6 (see D9). Compatibility is not the constraint; CPU throughput is.
 
 ## D5 — Embedding must be mean-pooling compatible
 
@@ -124,13 +124,52 @@ On a machine with no `whisper-cli` on PATH, no `VCM_WHISPER_BIN` and no `VCM_WHI
 
 Pointing `VCM_FFMPEG_BIN` at a 2026 git-master build returns `RUNTIME ACCEPTED` with the path unchanged. So the pin is a reporting bug, not a runtime contract. (Getting 8.1.2 in the first place was still worth it: a green `doctor` is the cheapest sanity check available.)
 
-## D9 — whisper.cpp v1.7.6 is the newest usable Windows binary
+## D9 — whisper.cpp v1.9.x, not v1.7.6
 
-**Chosen.** Pin `whisper-bin-x64.zip` from the v1.7.6 release.
+**Chosen.** `whisper-bin-x64.zip` from the newest tag that ships one — v1.9.2 (2026-08-04) or the `b5907` build tag (2026-11-20).
 
-**Why.** v1.9.6 publishes zero release assets. v1.7.6 is the last tag with a Windows x64 build, and its `cli.cpp` already has `--prompt` (:188) and `--vad` (:202), which is everything this project needs. Note the VAD model is not in `ggerganov/whisper.cpp` — it lives in `ggml-org/whisper-vad` (`ggml-silero-v5.1.2.bin`, 0.8 MB).
+**Correction (2026-11-25, second pass).** This ADR first said "v1.7.6 is the last tag with a Windows x64 build". That is wrong, and the error came from checking only `releases/latest` plus a three-item page.
 
-Building from source to get Vulkan on the Arc B390 is a separate project, not a build flag to flip.
+Scanning 15 tags:
+
+| tag | published | `whisper-bin-x64.zip` |
+|---|---|---|
+| v1.9.6 | 2026-11-23 | ✗ zero assets |
+| b5907 | 2026-11-20 | ✓ |
+| v1.9.5 | 2026-10-06 | ✗ |
+| b5454 | 2026-10-06 | ✓ |
+| v1.9.2 | 2026-08-04 | ✓ |
+| v1.9.0 | 2026-06-17 | ✓ |
+| v1.8.5 | 2026-05-29 | ✓ |
+| v1.7.6 | 2025-06-25 | ✓ |
+
+The pattern: the versioned `v1.9.x` tags sometimes carry nothing, but the `bXXXX` build tags from the same day do. Only the very newest release is genuinely empty.
+
+**Why it matters, not just a date fix.** v1.7.6's `cli.cpp` has `--prompt` but not `--carry-initial-prompt`, so the glossary only reaches the first 30-second window. v1.9.0 line 200 has:
+
+```cpp
+else if (arg == "--carry-initial-prompt") { params.carry_initial_prompt = ... }
+```
+
+With that flag the prompt persists across windows, which is what P3 needs to stay useful for the remaining 59 minutes of a one-hour video. Staying on v1.7.6 silently caps P3's value at 0.8% of the runtime.
+
+**Also worth recording.** v1.7.6 is a 2025-06-25 release, not 2024-11 as first assumed. large-v3-turbo support merged in v1.7.1 (2024-10-07), so mel-bin compatibility was never actually in question — the "unverified blocker" in D4 was a phantom created by the wrong date.
+
+**VAD model** is not in `ggerganov/whisper.cpp`; it lives in `ggml-org/whisper-vad` (`ggml-silero-v5.1.2.bin`, 0.8 MB).
+
+Building from source to get Vulkan on the Arc B390 remains a separate project, not a build flag to flip.
+
+## D11 — SenseVoice is the real challenger, and its weakness is timestamps
+
+**Chosen.** Benchmark `ggml-small-q8_0` against SenseVoiceSmall before committing to Whisper.
+
+**Why it came up.** Reported figures: Whisper CER on Mandarin sits near 20%, SenseVoiceSmall near 8%, and SenseVoiceSmall runs 17–20× realtime on plain CPU — meaning a one-hour video in about 3 minutes instead of 15–20. For a transcript-first design, the transcript *is* the retrieval index, so a 2.5× error reduction compounds through every later lookup.
+
+**The cost, and it is specific to this project.** SenseVoiceSmall is encoder + CTC: the model emits no per-token timestamps. Subtitle timings come from a preceding `fsmn-vad` segmentation pass, so timestamp granularity equals VAD segment granularity. Fifteen seconds of continuous fast speech with no pause becomes one 15-second cue, and `peek_frame` loses its aim. Whisper's remaining moat is exactly this — segment-internal timing.
+
+**Decision.** Whisper stays the default until T8 proves the timestamp granularity is sufficient or not. If SenseVoice wins on the anchor-word test by a wide margin *and* VAD-bounded segments stay under a usable length in the real test video, switch. Note the integration cost is real: vcm calls `whisper-cli` with a fixed argv and reads a VTT file, so a different engine means a wrapper that mimics that contract, not a config change.
+
+**Not yet verified.** The `funasr-llamacpp-windows-x64-avx2.zip` prebuilt that makes this zero-Python was reported by external review, not confirmed here. `modelscope/FunASR` releases are all `v1.4.x` with no such asset names surfacing in a quick scan, so the packaging may live elsewhere. Verify before planning around it.
 
 ## D10 — Name is contested; do not publish to npm yet
 
