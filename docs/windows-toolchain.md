@@ -26,7 +26,16 @@ if (executable.versionPattern && !new RegExp(executable.versionPattern, 'i').tes
 
 **Consequence.** A perfectly working ffmpeg 9.x or a git master build (e.g. `N-129267-g9ec5cf1aac`) is reported as `invalid` with the misleading message *"the version/capability check did not complete successfully"*. The binary is fine; only the version string is wrong.
 
-The `VCM_FFMPEG_BIN` override does **not** bypass this check — only `resolveExternal()` with an empty `versionPattern` does, and `doctorTool()` still uses the pinned pattern whenever an artifact exists for the platform.
+**The pin only governs `doctor`, not ingestion.** Two different code paths:
+
+| Path | Function | Version check |
+|---|---|---|
+| `doctor` / `setup` | `doctorTool()` | uses the pinned `versionPattern` |
+| actual ingest | `ensureTool()` → `resolveExternal()` | `healthCheck(path, { versionArgs, versionPattern: '' })` — **no check** |
+
+Verified by calling `ensureTools(['ffmpeg','ffprobe'])` with `VCM_FFMPEG_BIN` pointed at a 2026 git-master build (`N-129267`): it returns the paths unchanged. So an off-version ffmpeg still ingests fine; the only casualty is a red `doctor`.
+
+That matters because it means the pin is a **reporting** bug, not a runtime contract — which changes the fix from "hunt the exact version" to "either accept a red doctor or patch one regex".
 
 **Workaround that works:** provide exactly the pinned version, i.e. ffmpeg **8.1.2** essentials build. Verified end to end:
 
