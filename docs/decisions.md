@@ -65,7 +65,17 @@ The popular claim is that turbo's 4-layer decoder makes it cheap on CPU. It does
 
 The counter-argument is that turbo's 128 mel bins (vs 80) and its larger training corpus may recover the cost through better English-term spelling in code-switched speech.
 
-**Decision.** Do not pre-commit. Run both through the same anchor-word measurement (30 glossary terms such as `useEffect`, `pnpm`, `EACCES`, `manifest.js`, ≥80% recall required) and the same RTF budget (a one-hour video must transcribe in ≤20 minutes). If turbo's recall is not clearly higher, it is out.
+**Decision — now measured, turbo is out.** See `docs/asr-benchmark.md` for the numbers. On a 79 s synthetic clip with 30 embedded identifiers:
+
+| model | anchors | ×realtime | encode |
+|---|---|---|---|
+| small-q8_0 @8t | 22/30 (73%) | 1.8× | 16.3 s |
+| medium-q5_0 @8t | 23/30 (77%) | 0.8× | 60.0 s |
+| large-v3-turbo-q5_0 @8t | 23/30 (77%) | **0.5×** | 142.3 s |
+
+One extra term for 3.7× the wall time. And all three mangle the same identifiers identically (`EACCES`→`Xs`, `Nginx`→`links`, `CORS`→`Course`), which says capacity is not the constraint.
+
+Turbo's encoder measured **8.7×** small, not the 5.9× the layer/width ratio predicted — mel bins (128 vs 80) add 1.6× more frames. The FLOPs estimate had the right shape and the wrong constant.
 
 **Blocker that turned out not to exist.** An earlier draft claimed v1.7.6 predated turbo and might not load its 128 mel bins. Wrong on the date: v1.7.6 is 2025-06-25, turbo support merged in v1.7.1 on 2024-10-07, and x64 binaries ship well past v1.7.6 (see D9). Compatibility is not the constraint; CPU throughput is.
 
@@ -159,7 +169,7 @@ With that flag the prompt persists across windows, which is what P3 needs to sta
 
 Building from source to get Vulkan on the Arc B390 remains a separate project, not a build flag to flip.
 
-## D11 — SenseVoice is the real challenger, and its weakness is timestamps
+## D11 — SenseVoice is the only remaining option, and its weakness is timestamps
 
 **Chosen.** Benchmark `ggml-small-q8_0` against SenseVoiceSmall before committing to Whisper.
 
@@ -167,7 +177,11 @@ Building from source to get Vulkan on the Arc B390 remains a separate project, n
 
 **The cost, and it is specific to this project.** SenseVoiceSmall is encoder + CTC: the model emits no per-token timestamps. Subtitle timings come from a preceding `fsmn-vad` segmentation pass, so timestamp granularity equals VAD segment granularity. Fifteen seconds of continuous fast speech with no pause becomes one 15-second cue, and `peek_frame` loses its aim. Whisper's remaining moat is exactly this — segment-internal timing.
 
-**Decision.** Whisper stays the default until T8 proves the timestamp granularity is sufficient or not. If SenseVoice wins on the anchor-word test by a wide margin *and* VAD-bounded segments stay under a usable length in the real test video, switch. Note the integration cost is real: vcm calls `whisper-cli` with a fixed argv and reads a VTT file, so a different engine means a wrapper that mimics that contract, not a config change.
+**Decision — promoted from "challenger" to "the only remaining option".** Every Whisper size landed at 73–77% on the anchor test (see D4 and `docs/asr-benchmark.md`), so the gate written into the PRD fires: the fix is a different family, not a bigger Whisper.
+
+What still decides it is the timestamps. `peek_frame` needs cue-level aim; if `fsmn-vad` produces 15-second blocks for continuous speech, a transcript-first design degrades to "the answer is somewhere in this minute". Measure segment-length distribution on the same clip before committing.
+
+Integration cost is real: vcm spawns `whisper-cli` with a fixed argv and reads a VTT file, so a different engine means either a wrapper that mimics that contract or editing `whisper.js` — the latter is outside the P1–P4 whitelist and needs a re-review.
 
 **Not yet verified.** The `funasr-llamacpp-windows-x64-avx2.zip` prebuilt that makes this zero-Python was reported by external review, not confirmed here. `modelscope/FunASR` releases are all `v1.4.x` with no such asset names surfacing in a quick scan, so the packaging may live elsewhere. Verify before planning around it.
 
