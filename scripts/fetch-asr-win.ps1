@@ -3,11 +3,12 @@
   Fetch whisper-cli and the ASR models cuepoint needs on Windows.
 
 .DESCRIPTION
-  whisper.cpp ships no Windows prebuilt in its newest releases (v1.9.6 has zero
-  assets); v1.7.6 is the last tag with whisper-bin-x64.zip. Its cli already
-  supports both flags this project needs:
-    --prompt   (cli.cpp:188)  technical vocabulary injection
-    --vad      (cli.cpp:202)  silero VAD, needs -vm pointing at a ggml model
+  whisper.cpp's newest tag (v1.9.6) ships zero assets, but v1.9.2 and the
+  bXXXX build tags do carry whisper-bin-x64.zip. v1.9.2 is used here because
+  its cli has every flag this project needs:
+    --prompt                (cli.cpp:199)  technical vocabulary injection
+    --carry-initial-prompt  (cli.cpp:200)  keep the prompt across windows
+    --vad                   (cli.cpp:216)  silero VAD, needs -vm <model>
 
   Models come from hf-mirror.com, which measures ~1.1 MB/s here versus ~16 KB/s
   from GitHub releases.
@@ -29,8 +30,11 @@ New-Item -ItemType Directory -Force -Path $Dest, $ModelDir | Out-Null
 $cliDest = Join-Path $Dest 'whisper-cli.exe'
 if (-not (Test-Path $cliDest)) {
   $zip = Join-Path $env:TEMP 'whisper-bin-x64.zip'
-  Write-Host 'Fetching whisper-bin-x64.zip (v1.7.6, last tag with a Windows x64 build)'
-  & $curl -L --retry 10 --retry-delay 2 --retry-all-errors --max-time 900 -o $zip 'https://github.com/ggml-org/whisper.cpp/releases/download/v1.7.6/whisper-bin-x64.zip'
+  # v1.9.2 rather than the newest tag: v1.9.6 ships zero assets, while v1.9.2
+  # carries whisper-bin-x64.zip and adds --carry-initial-prompt (v1.8.1+), which
+  # is what lets the glossary survive past the first 30-second window.
+  Write-Host 'Fetching whisper-bin-x64.zip (v1.9.2)'
+  & $curl -L --retry 10 --retry-delay 2 --retry-all-errors --max-time 900 -o $zip 'https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip'
   if (-not (Test-Path $zip)) { throw 'download failed' }
 
   $ex = Join-Path $env:TEMP 'whisper-bin-x64-ex'
