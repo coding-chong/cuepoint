@@ -677,6 +677,61 @@ Whisper and FunASR both saturate SIMD. One job at a time in the ingest queue.
 
 **The discipline that replaces the whitelist.** Keep every change inside one interface: `transcribe()` keeps its return shape (`segments[{start,end,text}]`), only its internals and `manifest.js`'s tool definitions change. Swapping SenseVoice for Paraformer or Fun-ASR-Nano later then stays confined to one file and cannot leak into ingest or retrieval.
 
+## D25 — OCR is off by default, because frames are for looking at
+
+The pipeline ran tesseract.js over every keyframe to build a keyword index of on-screen
+text. On the first real Chinese video that produced **126 OCR blocks of pure noise** —
+`7)`, `(=`, `RAE` — while costing minutes of ingest time and reporting no error.
+
+### The mechanism
+
+`ocr.js` called `createWorker('eng')`. Changing it to `chi_sim+eng` was necessary but not
+sufficient: tesseract.js downloads language data on first use, and the cache held only
+`eng.traineddata`. **When `chi_sim` is unavailable the worker falls back to English and says
+nothing** — the same silent-degradation shape as D7's ASR fallback, in a second place.
+
+### Why the feature was redundant
+
+`peek_frame` already returns the frame itself:
+
+```js
+content.push(imageContent(readFileSync(frame.path).toString('base64')));  // peek-frame.js:77
+```
+
+The vision model reads that image directly. OCR existed only to make screen text
+*keyword-searchable* — a real feature, but a much narrower one than "let the model see the
+screen". Paying minutes per ingest to serve the narrower one, badly, is a bad trade.
+
+`classifyFrame` also depended on OCR to label frames `code` / `slide` / `talking_head`. On
+a frame showing two large lines of text it returned `talking_head`, so the label was not
+carrying its weight either.
+
+### The change
+
+Keyframes and OCR are now separate concerns:
+
+| Output | Controlled by | Default |
+|---|---|---|
+| keyframes for `peek_frame` | `visual` | **on** — this is the core of the product |
+| on-screen-text index | `VCM_OCR` | **off** |
+
+A failing OCR pass no longer discards the frames around it; it logs once and continues
+with an empty block list, because the frames are what the tool depends on.
+
+Measured on a forced re-ingest: `frames: 2 | ocr blocks: 0`.
+
+### What "off" does not mean
+
+It does not mean OCR is worthless. If screen-text search is genuinely needed, the answer is
+not the current tesseract.js path — it is **PP-OCRv6**, the current generation of
+PaddleOCR (PPLCNetV4 backbone, tiny/small/medium, 50 languages from one model; medium
+reports +5.1 % recognition accuracy and 2.37x GPU speed over PP-OCRv5_server at 34.5 M
+parameters). PaddleOCR also ships an official MCP server and an Intel Arc guide, which
+matters on this machine.
+
+Not adopted now: it is a Python-sidecar sized dependency, and R8's no-Python rule exists
+for good reasons. Recorded so the next person does not reach for tesseract.js again.
+
 ## D24 — The real transcript granularity is 45 seconds, ten times D15's assumption
 
 D15 was built on "VAD segments P50 2.8 s, max 8–15 s", and concluded that timestamp
