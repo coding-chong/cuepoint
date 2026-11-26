@@ -48,14 +48,18 @@ export function routeQuery(query) {
             effective = longer;
     }
 
-    // Keep the whole query as an additional term when it is long enough to be
-    // trigram-indexed. Segmentation is lossy - 字符串 becomes 字符 + 串, and the
-    // one-character remainder is dropped above - but the phrase itself IS a
-    // contiguous substring of the text, so trigram can find it directly and the
-    // highlight then covers the full phrase instead of a fragment. Harmless when
-    // the phrase does not occur: it is OR-ed with the other terms.
-    if (whole.length >= TRIGRAM_MIN && !effective.includes(whole))
+    // Segmentation is lossy: 引号 becomes 引 + 号, and 字符串 becomes 字符 + 串. The
+    // phrase itself is what the user typed and what should be highlighted, so keep
+    // it whenever it is longer than a single character.
+    if (whole.length > 1 && !effective.includes(whole))
         effective = [whole, ...effective];
+
+    // A two-character phrase has no trigram path, so it would fall through to
+    // LIKE '%引%' OR '%号%' - which matches most of a Chinese technical transcript.
+    // The exact phrase is both more precise and cheap to scan for, so it replaces
+    // the fragments rather than joining them.
+    if (whole.length === 2)
+        effective = [whole];
 
     return {
         whole,

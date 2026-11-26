@@ -57,3 +57,16 @@ test('buildFtsMatch quotes terms and joins with OR', () => {
 test('buildFtsMatch escapes embedded double quotes', () => {
   assert.equal(buildFtsMatch(['a"b']), '"a""b"');
 });
+test('a two-character phrase keeps its exact form instead of splitting', () => {
+  // 引号 would otherwise become 引 + 号, and LIKE '%引%' matches most of a Chinese
+  // technical transcript. The exact phrase is both more precise and cheaper.
+  const r = routeQuery('引号');
+  assert.deepEqual(r.terms, ['引号']);
+  assert.deepEqual(r.trigram, []);
+  assert.deepEqual(r.like, ['引号']);
+});
+
+test('a phrase of three or more characters is also kept whole, for the highlight', () => {
+  const r = routeQuery('字符串');
+  assert.ok(r.trigram.includes('字符串'), 'the typed phrase must reach trigram');
+});
