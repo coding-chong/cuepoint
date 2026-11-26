@@ -3,13 +3,12 @@
 The installed package is a build artifact: `dist/` holds compiled JS with no TypeScript
 source available. Patches are therefore applied to `dist/` and tracked here.
 
-> **Status (2026-11-26): P3 is applied to the local install and under test.** P1 and P2 are
-> drafted but **not applied**. See the table.
+> **Status (2026-11-26): P2 and P3 are applied to the local install.** P1 is drafted but **not applied**. See the table.
 
 | Patch | Target | Purpose | Applied? |
 |---|---|---|---|
 | P1 | `dist/pipeline/ocr.js:108` | Make the Tesseract language configurable (default `chi_sim+eng`) — upstream hardcodes `'eng'` | **No** |
-| P2 | `dist/pipeline/whisper.js:132` | Replace the whisper argv with FunASR's — upstream calls whisper-cli | **No** |
+| P2 | `dist/pipeline/whisper.js`, `dist/config.js`, plus new `dist/funasr-adapter.js` | Dispatch to FunASR when the model is a `.gguf`; refuse the silent transformers fallback | **Yes** |
 | P3 | `dist/db.js`, `dist/pipeline/ingest.js`, `dist/tools/search-videos.js`, plus new `dist/normalize.js` and `dist/query-route.js` | Make keyword search work for Chinese (ADR D21/D22) | **Yes** |
 
 ## P3 — Chinese keyword search
@@ -135,28 +134,61 @@ the patch does take effect.
 
 ## P2 — ASR engine
 
-`dist/pipeline/whisper.js:132` still builds whisper-cli's argv:
+`dist/pipeline/whisper.js` built whisper-cli's argv. The engine is now FunASR Paraformer
+(ADR D13), which accepts none of those flags.
+
+### How the two engines coexist
+
+The dispatch keys on **model format**, not on a new config variable:
 
 ```js
-const args = ['-m', modelPath, '-f', wavPath, '-ovtt', '-of', outBase, '-pp', '-np'];
-if (!isEnglishOnlyModel(modelPath)) args.push('-l', 'auto');
+if (modelPath.toLowerCase().endsWith('.gguf')) { /* FunASR */ }
+else { /* whisper.cpp, unchanged */ }
 ```
 
-This is the **next** piece of work, not a completed patch. Two facts from the source that the
-replacement must honour:
+`config.js` and the `ingest_video` tool signature are untouched, which is what R8 asked for.
+Two settings were added to config for the VAD pass: `VCM_FUNASR_VAD` and
+`VCM_FUNASR_VAD_MAXSEG` (default 30000 ms).
 
-1. `transcribeToVtt` reads `${outBase}.vtt` **from disk** (`whisper.js:334`), so the adapter
-   must write a `WEBVTT` file with **period**-separated milliseconds. `vtt.js:6` requires a
-   period; an SRT file parses to `[]` **without throwing**.
-2. `nativeWhisperAvailable` probes with `binary --help` (`whisper.js:171-180`). That answers
-   "is this installed", never "does it accept this argv", so an engine swap passes the gate
-   and fails later inside `child.on('close')` with a message naming the binary.
+### The three measured facts this had to honour
 
-## Why not patch frame size
+**1. FunASR writes SRT to stdout; `transcribeToVtt` reads `${outBase}.vtt` from disk.**
+The adapter captures stdout to a file, converts, and writes the VTT before resolving — the
+caller reads it synchronously the instant the promise settles.
 
-Upstream already stores frames as JPEG with `STORE_WIDTH = 1280`. Re-verify after every
-upgrade:
+**2. FunASR timestamps use a comma; `vtt.js:6` requires a period.**
+Measured: piping FunASR's SRT straight into `parseVtt` returns **0 cues and throws nothing**.
+A whole video would ingest "successfully" with an empty transcript. `srtToVtt` rewrites the
+comma and prepends the `WEBVTT` header.
+
+**3. `nativeWhisperAvailable` probes with `--help`, which cannot detect an engine swap.**
+It answers "is this installed", never "does it accept this argv". The adapter therefore
+validates its own argv against a compiled-in allowlist before spawning, and `assertFunAsrModel`
+rejects a non-`.gguf` model by name rather than letting the binary fail on format later.
+
+### The silent fallback is gone
+
+`transcribeToVtt` used to fall back to `transcribeTransformers` running
+`Xenova/whisper-base.en` when no native engine was available. That is an English-only model
+producing plausible-looking output for Chinese audio with no error. It now throws
+`BINARY_MISSING` with the variable to set. This is the mechanism ADR D7 was actually about:
+if the engine is missing, say so.
+
+### Applying
+
+`scripts/install-cjk-patch.mjs` copies `funasr-adapter.js` alongside the other two modules.
+The `whisper.js` and `config.js` edits are not scripted — `--check` reports whether the
+`assertFunAsrModel` marker is present.
+
+### Verifying
 
 ```bash
-grep -rn "STORE_WIDTH" node_modules/@smallthinkingmachines/video-context-mcp/dist/
+npm test                                    # 35 tests, including a real 6-second FunASR run
+```
+
+End to end through the patched package, on a 160.8 s recording:
+
+```
+transcribeToVtt -> 6.2 s, WEBVTT -> 31 cues -> 5 merged segments
+anchors 字符串 and nameerror both present
 ```

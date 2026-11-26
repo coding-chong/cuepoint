@@ -40,6 +40,7 @@ if (!existsSync(DIST)) throw new Error(`video-context-mcp dist not found at ${DI
 const NEW_FILES = [
   { from: join(SRC, 'normalize.mjs'), to: join(DIST, 'normalize.js') },
   { from: join(SRC, 'query-route.mjs'), to: join(DIST, 'query-route.js') },
+  { from: join(SRC, 'funasr-adapter.mjs'), to: join(DIST, 'funasr-adapter.js') },
 ];
 
 /** Edits applied to files that already exist in dist/. Each must match exactly once. */
@@ -58,6 +59,16 @@ const EDITS = [
     file: join(DIST, 'tools', 'search-videos.js'),
     marker: 'routeQuery',
     label: 'search-videos.js: routed FTS + LIKE with JS highlighting',
+  },
+  {
+    file: join(DIST, 'pipeline', 'whisper.js'),
+    marker: 'assertFunAsrModel',
+    label: 'whisper.js: dispatch to FunASR for .gguf models',
+  },
+  {
+    file: join(DIST, 'config.js'),
+    marker: 'funasrVad',
+    label: 'config.js: VCM_FUNASR_VAD settings',
   },
 ];
 
