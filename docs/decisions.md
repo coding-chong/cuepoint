@@ -218,6 +218,90 @@ Integration cost is real: vcm spawns `whisper-cli` with a fixed argv and reads a
 
 **Why tag rather than repair.** A wrong automatic rewrite cannot be detected downstream; a tag can. The agent seeing `suspectAscii` knows to prefer the frame over the transcript.
 
+## D22 — Retrieval plan, after the plan itself was falsified
+
+The first version of the fix was wrong and an external review caught it. Both the attack and the
+corrections are recorded here because the failed step is the instructive part.
+
+### What was wrong
+
+The plan said: *if the query contains a CJK run of >= 3 characters, send it to trigram FTS.* Measured:
+
+```
+row text : 异步调用的时候老是报错不知道怎么办
+query    : 怎么解决异步报错        (contains 异步 and 报错, but not contiguously)
+trigram MATCH -> 0 hits
+
+query '报错不知'  -> 1      (a 4-char run that IS contiguous - works)
+query '报错'      -> 0      (2 chars - below trigram's window)
+```
+
+**trigram MATCH requires the query to be a contiguous substring.** A natural-language Chinese question
+almost never is. So the routing rule would have produced zero hits for exactly the queries T4 tests.
+
+### What the queries actually need
+
+`Intl.Segmenter('zh-CN', { granularity: 'word' })` is built into Node and needs no dependency:
+
+```
+'怎么解决异步报错'          -> ['怎么','解决','异步','报','错']
+'变量 NameError 是怎么产生的' -> ['变量','NameError','是','怎么','产生','的']
+```
+
+Note it splits 报错 into two single characters. So segmenter output cannot be routed purely by length;
+single characters fall through to LIKE, which handles them.
+
+### The plan
+
+```
+query
+  -> normalize (strip whitespace, lowercase)          [D12]
+  -> Intl.Segmenter, keep word-like pieces
+  -> route each piece:
+       len >= 3  -> trigram FTS   (also covers ASCII identifiers)
+       len <= 2  -> LIKE '%q%' ESCAPE '\'
+  -> semantic vector search (always)
+  -> RRF fuse, recalling 50-100 per list before fusing
+```
+
+### Four facts that constrain the implementation, all measured
+
+**1. `rebuild` cannot change a tokenizer.** After `INSERT INTO t(t) VALUES('rebuild')` the schema still
+reads `tokenize='porter unicode61'` and Chinese queries still return 0. Migration requires
+`DROP TABLE` + `CREATE VIRTUAL TABLE ... tokenize='trigram'` + reinsert.
+
+**2. `LIKE` is ASCII-case-insensitive but space-sensitive.**
+
+```
+'NameError was thrown' LIKE '%nameerror%'  -> match
+'Name Error was thrown' LIKE '%nameerror%' -> NO match
+```
+
+This settles the storage question: **the indexed column must hold normalized text.** Storing raw text
+and normalizing inside `WHERE` would kill trigram and add a JS boundary crossing per row. A `text_norm`
+column computed at ingest costs ~1.5 MB for 15k segments and makes trigram, LIKE and D12 agree by
+construction.
+
+**3. `LIKE` needs `ESCAPE`.** Measured: `LIKE '%_%'` matches **every** row because `_` is a wildcard.
+Any query containing `%` or `_` would silently become a match-all.
+
+**4. 15k rows is not a performance problem.** ~1.5 MB of text fits in cache; the semantic search step
+already costs more than the scan would.
+
+### `snippet()` must go
+
+`search-videos.js:49,59` call `snippet(..., 14)`. In trigram mode a token is three characters, so 14
+tokens is a fragment, and the LIKE path cannot call `snippet()` at all — the three ranked lists would
+return differently-shaped highlights. **Remove `snippet()` from SQL and highlight in JS** using the
+`normToRaw` offsets from D12, slicing ~30 characters either side. One output format for all three paths.
+
+### Remaining risks accepted
+
+- Normalization merges words that had a space: `name a` -> `namea`. Collision probability for real
+  identifiers is negligible, and display still reads the raw `text` column.
+- The LIKE path has no relevance score. Order by match count or segment length, and widen its recall
+  window before RRF or a long course will push later hits past `LIMIT`.
+
 ## D21 — FTS5 cannot find Chinese: the retrieval layer is broken today
 
 **Fact, measured.** Both FTS tables are created with `tokenize='porter unicode61'` (`db.js:76-80`, `:102-106`).
