@@ -67,6 +67,21 @@ row   : 异步调用的时候老是报错不知道怎么办
 query : 怎么解决异步报错        -> trigram 0 hits (both keywords present, not contiguous)
 ```
 
+**The LIKE path ranks by how many query terms a row contains, not by length.**
+A short Chinese query has no trigram path at all — `怎么`, `解决`, `异步` are all under three
+characters — so the entire result set comes from LIKE. Ordering that set by `length(text)`
+looked reasonable (short rows tend to be definitions) until a long sentence carrying three of
+the query words lost its place to short rows repeating one word. Measured with 300 filler rows
+plus one target row:
+
+```
+ORDER BY length(text) ASC        -> target not in the returned 60
+ORDER BY term-count DESC, len ASC -> target ranked first
+```
+
+The query now scores each row with `CASE WHEN text_norm LIKE ... THEN 1 ELSE 0` summed over
+the terms, so a row matching three terms outranks a row matching one.
+
 **`snippet()` had to go.** Trigram makes each token three characters, so `max_tokens = 14`
 truncates `webpack` to `«webp»`; and the LIKE path cannot call `snippet()` at all, which
 would have made the three ranked lists return differently shaped results.
@@ -96,7 +111,7 @@ a second open writes nothing.
 ### Verifying
 
 ```bash
-node --test "test/*.test.mjs"   # 22 tests: unit + real-SQLite integration
+node --test "test/*.test.mjs"   # 27 tests: unit + real-SQLite integration + migration
 ```
 
 Then, over a live MCP connection:
