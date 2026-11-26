@@ -21,8 +21,12 @@
     "url": "git+https://github.com/coding-chong/cuepoint.git"
   },
   "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
     "tools:fetch": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-ffmpeg-win.ps1",
-    "tools:verify": "node scripts/verify-toolchain.mjs"
+    "tools:verify": "node scripts/verify-toolchain.mjs",
+    "patch:check": "node scripts/install-cjk-patch.mjs --check",
+    "patch:apply": "node scripts/install-cjk-patch.mjs",
+    "patch:revert": "node scripts/install-cjk-patch.mjs --revert"
   },
   "license": "MIT"
 }
