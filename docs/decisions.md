@@ -218,6 +218,71 @@ Integration cost is real: vcm spawns `whisper-cli` with a fixed argv and reads a
 
 **Why tag rather than repair.** A wrong automatic rewrite cannot be detected downstream; a tag can. The agent seeing `suspectAscii` knows to prefer the frame over the transcript.
 
+## D21 — FTS5 cannot find Chinese: the retrieval layer is broken today
+
+**Fact, measured.** Both FTS tables are created with `tokenize='porter unicode61'` (`db.js:76-80`, `:102-106`).
+`unicode61` treats a run of CJK characters as **one token**, so a transcript containing
+`出现nameerror的第一种情况可能是字符串变量` indexes as a single token. Nothing shorter matches.
+
+Executed against a real `fts5` table with the project's exact tokenizer:
+
+```
+query '出现nameerror的第一种情况可能是字符串变量'  -> 1 hit   (whole run)
+query '出现*'                                     -> 1 hit   (prefix)
+query '字符串'                                    -> 0 hits
+query '变量'                                      -> 0 hits
+query 'nameerror'                                 -> 0 hits
+query 'webpack'                                   -> 1 hit   (ASCII splits correctly)
+```
+
+**So:** English identifiers are searchable, Chinese is not. `search-videos` runs two FTS lists (speech and
+screen) plus an optional semantic list fused by RRF. Two of the three are dead for the primary use case,
+and T4 ("a Chinese question finds the right segment") would fail on the FTS half regardless of embedding
+quality.
+
+**`trigram` is the fix and it is a one-word change.** Same test with `tokenize='trigram'`:
+
+```
+query 'nameerror'      -> 1 hit
+query '字符串'          -> 1 hit
+query '出现nameerror'   -> 1 hit
+query '变量'            -> 0 hits   (shorter than 3 characters — trigram needs >= 3)
+```
+
+Trigram requires at least three characters, so two-character queries still miss. That is acceptable for
+identifiers and three-plus-character terms, and the semantic list covers the rest.
+
+**Why this was never noticed.** D1 through D20 all discuss ASR, frames, embedding models and normalisation
+without once testing retrieval against real Chinese text. The embedding choice (D5) was analysed in
+detail — `pooling: 'mean'` compatibility, token limits, dims — while the **keyword** half, which is where
+exact identifier matching actually happens, was assumed to work. That assumption was worth ten minutes of
+testing and cost several rounds of planning.
+
+**What changes.**
+
+1. Recreate both FTS tables with `tokenize='trigram'`, or use a CJK-aware tokenizer if one is available in the bundled SQLite.
+2. This needs a full reindex of existing videos (`INSERT INTO ..._fts(...) VALUES('rebuild')` already exists at `db.js:138-139`).
+3. T4 must be tested against **FTS alone** first, then with embeddings, or a working semantic layer will mask a broken keyword layer.
+4. Document that 2-character Chinese queries fall through to semantic search only.
+
+**Also verified in this pass, for the record.**
+
+| claim | source | result |
+|---|---|---|
+| `embedTexts` uses `pooling: 'mean', normalize: true` | `embed.js:307-316` | confirmed — D5's constraint is real |
+| E5 `query:`/`passage:` prefixes are added | `embed.js:196-203` | **not added** — confirmed as a known cost in D5 |
+| default embed model | `config.js:3` | `Xenova/all-MiniLM-L6-v2`, English-centric |
+| OCR native probe uses `--version` | `ocr.js:73-82` | same weakness as D20 §3 |
+| `classifyFrame` thresholds | `ocr.js:64-72` | `<20` talking_head, `<80` other, `>=3` code signals else slide |
+| single bad frame returns `[]` | `ocr.js:88-95` | swallows the error, frame becomes empty |
+| WASM OCR hardcodes `'eng'` | `ocr.js:108` | confirmed — P1 is needed **and only matters on the wasm path** |
+
+**One correction to the plan.** P1 (`createWorker('eng')` -> `chi_sim+eng`) only affects the **wasm**
+backend. The native path (`ocrNative`, `ocr.js:83-96`) shells out to `tesseract` and takes the language from
+the binary's own configuration, not from that string. Whether native or wasm is selected depends on
+`ocrBackend` and on whether `tesseract` is on PATH (`ocr.js:160-170`). Patching `createWorker` while running
+native OCR would have changed nothing, silently.
+
 ## D20 — Self-audit findings that the ADR log itself had to absorb
 
 Four cross-cutting errors found while auditing the plan, each of which would have produced a specific
