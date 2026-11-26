@@ -193,6 +193,27 @@ Integration cost is real: vcm spawns `whisper-cli` with a fixed argv and reads a
 
 **Not yet verified.** The `funasr-llamacpp-windows-x64-avx2.zip` prebuilt that makes this zero-Python was reported by external review, not confirmed here. `modelscope/FunASR` releases are all `v1.4.x` with no such asset names surfacing in a quick scan, so the packaging may live elsewhere. Verify before planning around it.
 
+## D13 — Switch the ASR engine to SenseVoice
+
+**Chosen.** FunASR `llama-funasr-sensevoice` with `sensevoice-small-q8.gguf` + `fsmn-vad.gguf`, from `modelscope/FunASR` release `runtime-llamacpp-v0.2.6` (Windows x64 AVX2). Paraformer is kept as an equal-accuracy alternative.
+
+**Why.** Measured on real human speech (`docs/asr-engine-comparison.md`), 160.8 s of a Chinese tutorial that names `NameError` explicitly:
+
+| engine | anchors | wall | realtime |
+|---|---|---|---|
+| whisper small-q8 | 2/7 | 14.6 s | 11x |
+| whisper medium-q5_0 | 5/7 | 53.8 s | 3x |
+| **sensevoice-small-q8** | **7/7** | **4.7 s** | **34x** |
+| **paraformer-q8** | **7/7** | **4.3 s** | **37x** |
+
+Both FunASR models fix the two Chinese-word errors (`字符串`, `报错`) that **neither** Whisper size recovers, at 11x medium's speed. Whisper small is not viable for Chinese at all — it reads `Python` as `拍摄`, which no downstream cleverness repairs.
+
+**Paraformer detail.** It is the only engine that emits `nameerror` as a single token, so it matches the canonical form without normalization. A real, if small, advantage over SenseVoice.
+
+**What this costs.** R8's whitelist is dead as written: P1-P4 all edit `whisper.js`, which assumes whisper-cli is the engine. Options are a shim binary named `whisper-cli.exe`, a real patch to `whisper.js` (needs re-review), or running both engines and aligning. This needs a decision before implementation, not during.
+
+**What it does not fix.** Neither FunASR model has its own timestamps — `--srt` without `--vad` emits one cue for the whole file, measured for both. Cue granularity stays bound to `fsmn-vad`, and `--vad-maxseg` trades longer cues for mid-word cuts.
+
 ## D12 — Normalize text before matching, everywhere
 
 **Chosen.** Strip whitespace and lowercase on both sides of every anchor comparison, and apply the same normalization in the retrieval layer.
