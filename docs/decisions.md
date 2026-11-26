@@ -677,6 +677,59 @@ Whisper and FunASR both saturate SIMD. One job at a time in the ingest queue.
 
 **The discipline that replaces the whitelist.** Keep every change inside one interface: `transcribe()` keeps its return shape (`segments[{start,end,text}]`), only its internals and `manifest.js`'s tool definitions change. Swapping SenseVoice for Paraformer or Fun-ASR-Nano later then stays confined to one file and cannot leak into ingest or retrieval.
 
+## D24 — The real transcript granularity is 45 seconds, ten times D15's assumption
+
+D15 was built on "VAD segments P50 2.8 s, max 8–15 s", and concluded that timestamp
+precision could be left coarse because a 1-second error is imperceptible. The first
+30-minute real recording measured **P50 41.5 s, max 50.2 s**.
+
+That is not a small drift. It is the wrong order of magnitude, and it was invisible on
+every clip tested before, because those clips were 160 seconds long and produced two or
+three segments.
+
+### Where the 45 seconds came from
+
+Two mechanisms, and the obvious suspect was the wrong one.
+
+**The VAD was innocent.** `--vad-maxseg 30000` looked like the cause. Sweeping it on a
+120-second excerpt: 30000 gave P50 4.2 s, 5000 gave 5.0 s, 3000 gave 3.0 s. The raw cues
+were already fine.
+
+**`mergeCues` was the cause.** `ingest.js:231` calls `mergeCues(parseVtt(vtt))` with no
+options, so `maxChars` fell back to 300 — and **300 characters of Chinese speech is about
+45 seconds**. Measured on the full recording:
+
+| maxChars | segments | P50 | max | anchor hits |
+|---|---|---|---|---|
+| 300 (old) | 40 | **45.0 s** | 50.0 s | 20 |
+| 120 | 108 | 16.5 s | 21.9 s | 22 |
+| **80 (new)** | **173** | **10.0 s** | 15.0 s | **25** |
+| 50 | 318 | 5.0 s | 10.0 s | 28 |
+
+### Why this is not a tuning preference
+
+At 300 characters a topic mentioned three times in half an hour collapses into one
+segment with one timestamp. The caller learns *that* it was mentioned, never *where* it
+was mentioned, and the second and third occurrences are unreachable. At 80 characters the
+same eight queries hit 25 times instead of 20, and the extra hits are exactly those
+repeated mentions.
+
+This matters more for this project than for a normal search box, because the segment is
+the retrieval unit **and** the thing `peek_frame` is aimed at. A 45-second segment answers
+"what was said" while destroying "where to look".
+
+### What stayed unchanged
+
+`--vad-maxseg` stays at 30000. Since `mergeCues` re-splits anyway, VAD granularity does not
+reach the output — measured identical segment shapes at 3 s and at 30 s of maxseg — so a
+generous value costs nothing and avoids cutting mid-phrase.
+
+### The lesson that already applied once
+
+This is the same shape as D22: **the assumption was tested on a sample too short to
+falsify it.** 160-second clips produce two segments, and two segments cannot show you a
+distribution. The first 30-minute recording found it immediately.
+
 ## D15 — Do not chase timestamp precision; align to scene changes
 
 **Chosen.** Accept VAD-segment granularity (P50 2.8 s, max 8-15 s). Do not re-segment audio to shrink cues. When a search hits character `k` in a segment, interpolate `t_est` by character ratio, then snap to the nearest **stable scene-change frame**.

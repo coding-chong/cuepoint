@@ -75,6 +75,16 @@ const EDITS = [
     marker: "engine: config.whisperModel",
     label: 'cli.js: doctor reports the real ASR engine',
   },
+  {
+    file: join(DIST, 'pipeline', 'ocr.js'),
+    marker: "VCM_OCR_LANG",
+    label: 'ocr.js: Chinese OCR language',
+  },
+  {
+    file: join(DIST, 'pipeline', 'vtt.js'),
+    marker: 'opts.maxChars ?? 80',
+    label: 'vtt.js: 80-character merge threshold',
+  },
 ];
 
 function check() {
