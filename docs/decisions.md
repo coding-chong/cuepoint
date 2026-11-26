@@ -193,6 +193,46 @@ Integration cost is real: vcm spawns `whisper-cli` with a fixed argv and reads a
 
 **Not yet verified.** The `funasr-llamacpp-windows-x64-avx2.zip` prebuilt that makes this zero-Python was reported by external review, not confirmed here. `modelscope/FunASR` releases are all `v1.4.x` with no such asset names surfacing in a quick scan, so the packaging may live elsewhere. Verify before planning around it.
 
+## D14 — Chinese-text correction: only for non-words
+
+**Chosen.** A static correction table is allowed only for renderings that are not legal Chinese words.
+
+| Allowed | Forbidden |
+|---|---|
+| `字符穿` / `字服穿` -> `字符串` | `处` -> `True` |
+| `抱错` / `暴错` -> `报错` | `因` -> `in` |
+| `辨量` -> `变量` | `一夫` -> `if` |
+
+**Why.** `处理`, `到处`, `用处` are high-frequency Chinese words. A rule that rewrites `处` to `True` corrupts every transcript that mentions 处理, and breaks Chinese search at the same time. `字符穿` and `辨量` are not words in any variety of Chinese, so the false-positive rate is near zero.
+
+**Consequence for cross-language homophones.** `name arrow` -> `NameError` cannot be solved by hand-enumeration — there are thousands of library and exception names. The better lever is context: the video title, the description, and the first keyframe with visible text already contain `Python`, `NameError`, `True`. Extracting 3-8 such terms per video beats any static table.
+
+## D16 — Retire the patch whitelist; own the ASR boundary
+
+**Chosen.** Replace `whisper.js`'s ASR implementation directly (option B) rather than shimming a fake `whisper-cli.exe` (A) or running two engines in parallel (C).
+
+**Why A (shim) is wrong.** A binary named `whisper-cli.exe` that silently discards `-m ggml-*.bin`, ignores `-l zh`, and forges a VTT is a lie in the filesystem. When `doctor` complains or a model path breaks, whoever debugs it sees "whisper" on the name and FunASR in the process — the worst kind of diagnostic. And the whitelist is not worth protecting: D2 already knows `ingest.js:544-558` (full-frame Tesseract) and `manifest.js` (the 8.1.2 pin) both need edits. Once the project owns its own name and its own repo, "minimal patching of upstream" is ceremony, not discipline.
+
+**Why C (two engines) is wrong.** The measurements already rule it out: both FunASR engines score 7/7 in 4.3-4.7 s, while Whisper small scores 2/7 in 14.6 s and medium 5/7 in 53.8 s. Using the slower, less accurate engine to provide timestamps for the faster, more accurate one is negative-value complexity.
+
+**Why B is right.** Replacing `runWhisperCli` with `runFunAsr` is less code than a parameter-translating impostor, and it lets `--vad-maxseg` and model choice become first-class config instead of smuggled flags. `doctor` can then check the real binary and `fsmn-vad.gguf` instead of validating a decoy.
+
+**The discipline that replaces the whitelist.** Keep every change inside one interface: `transcribe()` keeps its return shape (`segments[{start,end,text}]`), only its internals and `manifest.js`'s tool definitions change. Swapping SenseVoice for Paraformer or Fun-ASR-Nano later then stays confined to one file and cannot leak into ingest or retrieval.
+
+## D15 — Do not chase timestamp precision; align to scene changes
+
+**Chosen.** Accept VAD-segment granularity (P50 2.8 s, max 8-15 s). Do not re-segment audio to shrink cues. When a search hits character `k` in a segment, interpolate `t_est` by character ratio, then snap to the nearest **stable scene-change frame**.
+
+**Why — two verified studies.**
+
+**Lee & Levin (2024)**, *Journal of Experimental Psychology: General* 153(6), 1449-1463, "Evidence for an event-integration window". Experiment 1 used narrated **screen-capture instructional videos** — exactly this project's content — and displaced the audio by 0, 1, 3 and 7 seconds. Findings: 1 s offsets produced no measurable effect and were undetectable; 3 s produced none of the measured effects and were "barely detectable"; only 7 s reliably increased segmentation uncertainty and perceived workload. **Humans tolerate up to ~3 s of audio-visual misalignment without noticing.**
+
+**Han, Xie & Zisserman (2022)**, CVPR, "Temporal Alignment Networks for Long-term Video" (arXiv:2204.02968). Their HTM-Align annotation set — 80 instructional videos, 49K sentences manually checked, 13K manually aligned — found only ~30% of narrated sentences are visually grounded at all, and only ~15% are both alignable *and* correctly aligned to their ASR timestamps. The paper names three noise sources: unrelated chatter, alignment offset, and narration order differing from action order.
+
+**Consequence.** Pushing speech timestamps from +/-1.5 s (interpolation) to +/-0.1 s (word-level) buys nothing, because the audio *itself* leads or lags the screen by more than that. What determines whether a fetched frame shows the right thing is scene-change stability, not speech-boundary accuracy. This also retires the argument for switching engines on timestamp grounds — and the argument against Paraformer on the same grounds.
+
+**Caveat.** Neither study measured Chinese programming videos. The direction is well supported; the exact magnitude is not. Measure `dt = t_screen_stable - t_speech` on 15 sampled moments in the local Bilibili series before quoting a number anywhere.
+
 ## D13 — Switch the ASR engine to SenseVoice
 
 **Chosen.** FunASR `llama-funasr-sensevoice` with `sensevoice-small-q8.gguf` + `fsmn-vad.gguf`, from `modelscope/FunASR` release `runtime-llamacpp-v0.2.6` (Windows x64 AVX2). Paraformer is kept as an equal-accuracy alternative.
