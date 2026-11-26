@@ -212,24 +212,158 @@ Integration cost is real: vcm spawns `whisper-cli` with a fixed argv and reads a
 
 **Why tag rather than repair.** A wrong automatic rewrite cannot be detected downstream; a tag can. The agent seeing `suspectAscii` knows to prefer the frame over the transcript.
 
-## D17 — Adapter pitfalls when replacing whisper-cli with FunASR
+## D19 — The frame budget was misread; scene detection already exists
 
-Six failure modes that are invisible until a long video is processed on a machine with a non-ASCII
-path. Each is a rule, not a suggestion.
+**Correction.** D2 and several plan revisions described vcm as "1 fps uniform sampling with 500 frames of
+Tesseract". Reading `pipeline/frames.js:123-141` shows that is wrong on both counts.
 
-**1. Never forward whisper's argv.** `llama-funasr-paraformer` accepts only `-m -a --vad --vad-maxseg --srt --ids`. Passing `-ovtt -of -pp -np -l` makes it exit immediately, and vcm's existing code does pass all of those. Whitelist the flags.
+```js
+const first = await extractPass(videoPath, stagingDir, `${scale},showinfo`, 'zero', 1, config);
+let scene = await extractPass(videoPath, stagingDir,
+    `select='gt(scene,${config.sceneThreshold})',${scale},showinfo`, 'scene', config.maxFrames * 3, config);
+if (scene.length === 0) {   // static video: fixed slide, screen recording with no cuts
+    const interval = durationS > 0 ? Math.max(1, Math.min(60, Math.floor(durationS / 2))) : 60;
+    scene = await extractPass(videoPath, stagingDir, `fps=1/${interval},${scale},showinfo`, 'iv', ...);
+}
+```
 
-**2. SRT is not VTT.** SRT uses a comma for milliseconds (`00:01:23,456`) where VTT uses a period, needs no `WEBVTT` header, and separates blocks by index numbers. If upstream still parses VTT, convert explicitly rather than pretending they are the same format.
+**Frames are ffmpeg scene-change detections**, deduplicated by a minimum gap. The `fps=1/N` branch is a
+**fallback for static video only**, and `N` grows with duration, so a 1-hour static video yields ~120
+frames, not 3600.
 
-**3. Split blocks on `/\r?\n\r?\n/`.** Windows emits CRLF; a hardcoded `split('\n\n')` silently yields one giant block.
+Defaults (`config.js:63-66`): `VCM_SCENE_THRESHOLD=0.3`, `VCM_MIN_FRAME_GAP_S=10`, `VCM_MAX_FRAMES=500`,
+`VCM_MAX_VIDEO_HEIGHT=720`. The `500` is a **cap on scene changes**, not a sample count.
 
-**4. Never concatenate stdout chunks as strings.** A 1-hour SRT exceeds the 64 KB pipe buffer, and a three-byte Chinese character split across a chunk boundary becomes `\uFFFD`, destroying exactly the keyword being searched for. Push Buffers and `Buffer.concat` at the end, or use `StringDecoder`.
+**Consequence — this changes the priority order.** An earlier plan put "change OCR from every frame to
+scene-change frames only" as task #3. **That task is void: the code already does it.** The real problem
+is that `ingest.js:544-558` runs Tesseract on every kept frame, and every kept frame is already a scene
+change. The cost is the OCR pass, not the sampling.
 
-**5. Force the temp audio path to ASCII.** A C++ binary on Chinese Windows may `fopen` a path Node passes as UTF-8 using the ANSI code page, yielding ENOENT on `D:\课程\TypeScript\p04.wav`. Extract to a deterministic ASCII cache directory.
+**What is actually missing.** `peek_frame` uses `nearestFrame`, which is `ORDER BY ABS(ts_ms - ?) LIMIT 1`
+(`tools/shared.js:38-46`) — **the nearest scene-change frame, with no tolerance guard on the query
+itself**. It does emit a warning past `NEAR_TOLERANCE_MS`, but it still returns the far frame. So in a
+static stretch where nothing on screen changes for 60 s, `peek_frame(t)` returns a frame up to 60 s away,
+and it will be the *right* picture only because nothing changed — which is fine, but it means "landed a
+correct timestamp" in T8 must be judged against the **frame** content, not the timestamp distance.
 
-**6. Pin the WAV format and replace the timeout policy.** The front end expects 16 kHz mono `pcm_s16le`; feeding 48 kHz or stereo shifts every timestamp by the sample-rate ratio instead of failing. And whisper's `-pp` progress stream no longer exists, so a watchdog tuned to "no stderr for N seconds" will kill healthy long runs — bound the timeout from audio duration instead.
+**Revised task list for the frame layer.**
 
-**Concurrency.** Whisper and FunASR both saturate SIMD. Serialize ASR jobs to one at a time in the ingest queue rather than letting several compete.
+1. Patch `ocr.js` language `eng` -> `chi_sim+eng` (unchanged, and still needed — this is orthogonal to the engine swap).
+2. Decide whether the OCR pass is needed at all, or whether `classifyFrame` + on-demand OCR at `peek_frame` time is enough. Measure before deciding.
+3. Nothing else. Scene detection, the minimum-gap cap, the ≤1280 JPEG storage, and the opening-frame pass are all already correct.
+
+## D17 — Adapter contract for replacing whisper-cli with FunASR
+
+> **Rewritten 2026-11-26 after reading the vcm source.** The first version of this ADR was copied from an
+> external review without verification and contained two errors: it described the timeout as an
+> inactivity watchdog (it is a fixed 4-hour wall clock) and said FunASR writes SRT to stdout (vcm reads
+> a **file**, and the adapter must produce that file). Both are corrected below against the real code.
+
+### The interface vcm actually requires
+
+```js
+// pipeline/whisper.js:320, the only caller
+export async function transcribeToVtt(mediaPath, workDir, config, onProgress, durationS) {
+    const useNative = config.asrBackend === 'native' ||
+        (config.asrBackend === 'auto' &&
+            (Boolean(config.binaryOverrides.whisper) ||
+                Boolean(config.whisperModel) ||
+                (await nativeWhisperAvailable(config.whisperBin))));
+    if (!useNative)
+        return transcribeTransformers(mediaPath, config, onProgress, durationS);
+    const modelPath = await ensureWhisperModel(config, onProgress);
+    const wavPath = join(workDir, 'audio16k.wav');
+    await toWav16k(mediaPath, wavPath, config);
+    const outBase = join(workDir, 'whisper-out');
+    await runWhisperCli(modelPath, wavPath, outBase, config, onProgress);
+    try { return readFileSync(`${outBase}.vtt`, 'utf-8'); }
+    catch { throw new VcmError('ASR_FAILED', 'whisper-cli finished but produced no VTT output.'); }
+}
+```
+
+**So the contract is: write `<outBase>.vtt`.** stdout is irrelevant to correctness — it is only scanned
+for progress. An adapter that prints beautiful SRT to stdout and writes no file fails outright.
+
+### 1. Silent total data loss if SRT is passed through
+
+`pipeline/vtt.js:6` requires a **period** before milliseconds:
+
+```js
+const TIMING_RE = /^(\d{1,2}:)?(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(\d{1,2}:)?(\d{2}):(\d{2})\.(\d{3})/;
+```
+
+Measured, not assumed — feeding two well-formed SRT cues to `parseVtt`:
+
+```
+SRT fed directly   -> parseVtt returns []   (0 cues, no exception thrown)
+SRT with , -> .    -> parseVtt returns 2 cues
+```
+
+A comma fails the regex, the line is skipped, and the function returns an **empty array without
+throwing**. Ingest completes, the database fills with zero segments, and `get_transcript` returns
+nothing — with no error anywhere. This is the single most dangerous failure in the whole adapter.
+**The adapter must write VTT (`WEBVTT` header + periods), never SRT.**
+
+### 2. `useNative` does not require the adapter to exist
+
+`Boolean(config.binaryOverrides.whisper)` is true as soon as `VCM_WHISPER_BIN` is set. So setting that
+variable makes `useNative === true` **before any code is written**, and `runWhisperCli` then spawns the
+FunASR binary with whisper's argv and crashes loudly.
+
+**This settles the ordering question.** The sequencing gate is real but needs no shim: set
+`VCM_WHISPER_BIN` to the FunASR binary, run `doctor`, and confirm `fallbacks.asr.model` is no longer
+`Xenova/whisper-base.en` — that proves the native path is selected. The crash on `ingest_video` is the
+adapter work, not a validation failure. There is no chicken-and-egg.
+
+### 3. Do not forward whisper's argv
+
+`llama-funasr-paraformer` accepts only `-m -a --vad --vad-maxseg --srt --ids`. The current call site
+passes `-ovtt -of -pp -np -l auto`; every one of those is invalid for it.
+
+### 4. Progress: keep the regex, add nothing
+
+`parseWhisperProgress` matches `/progress\s*=\s*(\d+)%/` on **stdout and stderr** and tolerates zero
+matches. FunASR prints no percentages, so progress simply stays at its last value. **Safe as-is — no
+adapter work needed.** (An earlier draft claimed the timeout would fire because no progress arrives;
+that was wrong. See next point.)
+
+### 5. The timeout is a fixed 4-hour wall clock
+
+```js
+const WHISPER_TIMEOUT_MS = 4 * 60 * 60_000;
+```
+
+Not an inactivity watchdog. It kills at 4 h regardless of output. At Paraformer's measured ~27x
+realtime, a 3-hour video finishes in ~7 minutes and a 4-hour limit is unreachable in practice. **No
+change required.**
+
+### 6. Buffer the output file, not stdout
+
+Since output is a file read with `readFileSync(url, 'utf-8')`, the 64 KB pipe-boundary truncation risk
+is gone. What remains is that the adapter must **flush and close** the file before exiting, or
+`readFileSync` throws `ASR_FAILED`.
+
+### 7. Paths and formats still need care
+
+- Force the work directory to ASCII. A Chinese path can `fopen` as the ANSI code page in a C++ binary and yield ENOENT.
+- `toWav16k` already runs ffmpeg before the binary is called, so the 16 kHz mono contract is satisfied upstream — do not duplicate it, and do not break it.
+- Split blocks on `/\r?\n\r?\n/` if parsing anything yourself; Windows emits CRLF.
+
+### 8. Serialize ASR jobs
+
+Whisper and FunASR both saturate SIMD. One job at a time in the ingest queue.
+
+### Verified against source, not assumed
+
+| claim | source | status |
+|---|---|---|
+| output is a file `<outBase>.vtt` | `whisper.js:334` | verified |
+| VTT regex needs a period | `vtt.js:6` | verified |
+| SRT fails silently to `[]` | executed test | verified |
+| `useNative` true from one env var | `whisper.js:321-325` | verified |
+| timeout is fixed 4 h | `whisper.js:25` | verified |
+| progress tolerates no matches | `whisper.js:36-39`, `:142-151` | verified |
+| frame sampling is scene-change, not 1 fps | `frames.js:123-141` | verified |
 
 ## D14 — Chinese-text correction: only for non-words
 
