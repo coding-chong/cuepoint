@@ -81,6 +81,16 @@ const EDITS = [
     label: 'ocr.js: Chinese OCR language',
   },
   {
+    file: join(DIST, 'config.js'),
+    marker: 'ocrEnabled',
+    label: 'config.js: OCR off unless VCM_OCR=on',
+  },
+  {
+    file: join(DIST, 'pipeline', 'ingest.js'),
+    marker: 'this.config.ocrEnabled',
+    label: 'ingest.js: OCR gated, frames always kept',
+  },
+  {
     file: join(DIST, 'pipeline', 'vtt.js'),
     marker: 'opts.maxChars ?? 80',
     label: 'vtt.js: 80-character merge threshold',
