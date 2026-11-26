@@ -70,6 +70,11 @@ const EDITS = [
     marker: 'funasrVad',
     label: 'config.js: VCM_FUNASR_VAD settings',
   },
+  {
+    file: join(DIST, 'cli.js'),
+    marker: "engine: config.whisperModel",
+    label: 'cli.js: doctor reports the real ASR engine',
+  },
 ];
 
 function check() {
