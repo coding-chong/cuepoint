@@ -43,13 +43,17 @@ There is no `--prompt` and no `--vad`, and `config.js` exposes no pass-through v
 
 ## D3 — Explicit language instead of `-l auto`
 
-**Chosen.** Pass `zh` (configurable).
+> **SUPERSEDED by D13 (2026-11-26).** `-l` is a whisper-cli flag; the engine is Paraformer, which has no language setting and no auto-detection failure mode. Kept because the reasoning applies to any engine that *does* detect language. See D20 §2.
+
+**Chosen (superseded).** Pass `zh` (configurable).
 
 **Why.** whisper.cpp detects language from roughly the first 30 seconds. A video that opens with music, silence, or an English greeting locks the whole file into the wrong language, and the transcript degrades into romanized garbage or repetition loops.
 
 ## D4 — `ggml-small-q8_0` to start; turbo contested, decide by measurement
 
-**Chosen.** Multilingual `ggml-small-q8_0` (252 MB) as the baseline.
+> **PARTIALLY SUPERSEDED by D13 (2026-11-26).** The engine is FunASR Paraformer, so the whisper model choice no longer governs the pipeline. What still stands is the measurement discipline and the fact that **the retraction below is the most instructive thing in this log**. See D20 §1-2 for why whisper-flavoured reasoning does not transfer to a non-Whisper engine.
+
+**Chosen (was).** Multilingual `ggml-small-q8_0` (252 MB) as the baseline.
 
 **Rejected outright.**
 - `ggml-base.en.bin` — the upstream default is **English-only**; this is the single biggest cause of bad Chinese output.
@@ -144,7 +148,9 @@ Pointing `VCM_FFMPEG_BIN` at a 2026 git-master build returns `RUNTIME ACCEPTED` 
 
 ## D9 — whisper.cpp v1.9.x, not v1.7.6
 
-**Chosen.** `whisper-bin-x64.zip` from the newest tag that ships one — v1.9.2 (2026-08-04) or the `b5907` build tag (2026-11-20).
+> **SUPERSEDED by D13 (2026-11-26).** whisper.cpp is no longer the engine, so the binary pin and the `--carry-initial-prompt` argument are both moot. Kept as the record of how the pin was established and of the release-asset pattern (`bXXXX` tags carry assets when `vX.Y.Z` does not), which still governs the whisper baseline used for comparisons.
+
+**Chosen (superseded).** `whisper-bin-x64.zip` from the newest tag that ships one — v1.9.2 (2026-08-04) or the `b5907` build tag (2026-11-20).
 
 **Correction (2026-11-25, second pass).** This ADR first said "v1.7.6 is the last tag with a Windows x64 build". That is wrong, and the error came from checking only `releases/latest` plus a three-item page.
 
@@ -211,6 +217,82 @@ Integration cost is real: vcm spawns `whisper-cli` with a fixed argv and reads a
 **How retrieval uses the tags.** Matching stays exact (normalized) everywhere; only tagged segments get a fuzzy fallback — for identifiers of length >= 5, allow edit distance <= 2 or substring containment, so `ellotypescript` still matches `typescript`. Frame selection also grabs one extra stable frame around tagged segments, since that is where the on-screen text is most likely to disambiguate what was said.
 
 **Why tag rather than repair.** A wrong automatic rewrite cannot be detected downstream; a tag can. The agent seeing `suspectAscii` knows to prefer the frame over the transcript.
+
+## D20 — Self-audit findings that the ADR log itself had to absorb
+
+Four cross-cutting errors found while auditing the plan, each of which would have produced a specific
+wrong code change. Recorded together because they share one cause: **describing vcm from memory instead
+of from its source.**
+
+### 1. The whisper.cpp pin is dead, and stale references outlive their ADR
+
+D3 says "pass `zh`, not `-l auto`". D9 says "use v1.9.x for `--carry-initial-prompt`". **Both are moot:**
+`-l` and `--prompt` were whisper-cli flags, and the engine is now Paraformer, which accepts neither.
+
+D3 and D9 are marked superseded rather than deleted, because the reasoning about *why* explicit language
+matters still applies to any engine that has a language setting. But nothing in the code should implement
+them. This is the general hazard: **an ADR that stops being operative looks identical to one that is.**
+
+### 2. Paraformer's English is not whisper's English
+
+D3, D4 and D9 all reason about Whisper's language detection and English-term spelling. Measured, that
+entire line of reasoning does not transfer:
+
+| spoken | whisper small-q8 | Paraformer q8 |
+|---|---|---|
+| `TypeScript` | (not tested) | `typescript` 15/15 |
+| `Python` | `拍摄` | `Python` |
+| `NameError` | `name arrow` | `nameerror` |
+| `字符串` | `字服穿` | `字符串` |
+
+Paraformer emits identifiers as single lowercase tokens and has no language-detection failure mode at
+all — it is not a Whisper-family model. Every ADR written before 2026-11-26 assumes whisper semantics in
+its *mechanism*, even where the *conclusion* happens to survive.
+
+### 3. `--help` cannot be used as the probe
+
+`nativeWhisperAvailable` (`whisper.js:171-180`) decides native availability by running `binary --help` and
+treating a non-throwing exit as "usable":
+
+```js
+probe = execFileAsync(binary, ['--help'], { timeout: 10_000, windowsHide: true })
+    .then(() => true).catch(() => false);
+```
+
+**A `--help` probe answers "is this binary installed", never "does it accept this argv".** It cannot detect
+an engine swap. That is why the argv mismatch only surfaces later, as a non-zero exit in
+`child.on('close')` with the message "whisper-cli exited with code N" — pointing at the binary, not at
+the flag.
+
+Consequence: any adapter that only satisfies `--help` will pass the gate and then fail on every job. The
+adapter must validate its own argv **before** spawning, and must produce the output file the caller
+reads (`whisper.js:334`), or `close` resolves cleanly and `readFileSync` throws `ASR_FAILED` — a failure
+that looks like a missing output rather than a wrong invocation.
+
+### 4. `ensureWhisperModel` is now wrong in a way that fails silently
+
+`whisper.js:51-57` returns `config.whisperModel` if the file exists, with **no validation that it is a
+Whisper model at all**:
+
+```js
+if (config.whisperModel) {
+    if (!existsSync(config.whisperModel)) throw new VcmError('ASR_FAILED', `...missing file...`);
+    return config.whisperModel;
+}
+```
+
+Pointing `VCM_WHISPER_MODEL` at `paraformer-q8.gguf` passes this check. The failure then arrives from
+Paraformer as an unreadable-format error, or — worse — does not arrive, and the job proceeds with nothing.
+Beyond that, when `VCM_WHISPER_MODEL` is unset it falls back to downloading `DEFAULT_MODEL`,
+**`ggml-base.en.bin`** (English-only). So the adapter must also refuse to run when the configured model
+is a `.gguf`, and must not inherit the auto-download path.
+
+### What this changes for the code
+
+1. Byte-compare the model path's extension; reject anything that is not the engine's own format, with a message naming the variable.
+2. Validate argv against a compiled-in whitelist before `spawn`, and fail with `BINARY_MISSING`/`ASR_FAILED` that names the *flag*, not the binary.
+3. Never rely on `--help` for anything beyond installation detection.
+4. Cross out D3, D9 and the whisper half of D4 as operative guidance; keep them as history.
 
 ## D19 — The frame budget was misread; scene detection already exists
 
