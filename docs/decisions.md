@@ -302,6 +302,60 @@ return differently-shaped highlights. **Remove `snippet()` from SQL and highligh
 - The LIKE path has no relevance score. Order by match count or segment length, and widen its recall
   window before RRF or a long course will push later hits past `LIMIT`.
 
+## D23 — What survived review, and what review got wrong
+
+An external review of the implemented patch produced four technical claims. Three were tested;
+**two were wrong and one found a real defect.** Recorded together because the ratio matters:
+review is a source of hypotheses, not of facts, and the same was true of the earlier rounds in
+D20 and D22.
+
+### The claim that found a real bug
+
+*"LIKE has no relevance ranking, so a long optimistic row carrying several query words gets
+pushed out of `LIMIT` by short rows carrying one."*
+
+Correct, and worse than stated. A short Chinese query never reaches trigram at all — `怎么`,
+`解决`, `异步` are two characters each and trigram needs three — so LIKE is the *only* source
+of results. Measured with 300 filler rows containing one query word each plus a single longer
+row containing all three:
+
+```
+ORDER BY length(text) ASC          -> the good row is not in the returned 60
+ORDER BY term-count DESC, len ASC  -> the good row ranks first
+```
+
+This is the failure mode the whole project keeps rediscovering: **not an error, a missing
+answer.** Fixed in `9afe730`; the regression test asserts that the old ordering really does
+lose the row, so the test cannot pass vacuously.
+
+### The claims that did not survive
+
+**"Your highlighter will double-wrap,"** — `highlight()` selects the single longest matching
+term and slices once. It never loops over terms rewriting the string, which is the mechanism
+that produces `««字符»串»`. Verified by calling it with `['字符串','字符']` and the reverse order;
+both yield one `«字符串»`.
+
+**"`ALTER TABLE ... ADD COLUMN ... NOT NULL DEFAULT ''` is unsafe on a populated table"** —
+it runs, and existing rows get the default. Verified.
+
+**"Reorder the migration to drop triggers before backfilling, or the old trigger will fight
+you"** — this criticised an implementation that does not exist. Migration 9 already drops all
+six triggers first. A reminder that a review predicting a bug in code it has not read is worth
+exactly one test.
+
+### What the review did get right that is worth keeping
+
+`INSERT INTO segments_fts(segments_fts, rank) VALUES('integrity-check', 1)` is valid and was
+verified. It is not wired in yet, because `text_norm` is `NOT NULL`-adjacent by construction
+and the migration already asserts the backfill, but it is the right tool if a future schema
+change touches the content table.
+
+### The broader lesson
+
+Across D20, D22 and D23 the review produced roughly one real finding per round against two or
+three confident wrong ones. The workflow that works is: **take every claim as a hypothesis,
+test it in ten lines, and only the tested conclusion enters an ADR.** Nothing else has held up.
+
 ## D21 — FTS5 cannot find Chinese: the retrieval layer is broken today
 
 **Fact, measured.** Both FTS tables are created with `tokenize='porter unicode61'` (`db.js:76-80`, `:102-106`).
