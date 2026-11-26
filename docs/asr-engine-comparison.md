@@ -76,6 +76,76 @@ All three engines invent text in the quiet stretches. SenseVoice produced `い�
 `T you what.`; Paraformer produced `那我们采访一下吗`, `你那个`, `我没人`; Whisper produced nothing
 there in these runs. This is not a differentiator by itself, but any pipeline needs a filter.
 
+## Cold-stack test: SenseVoice loses on consistency
+
+The NameError episode only exercised four common English terms. A second real sample was needed:
+Bilibili `av371304916`, a TypeScript course, episodes p04 / p05 / p11 (201 s, 512 s, 369 s).
+
+### Speed is a tie
+
+| episode | audio | SenseVoice | Paraformer |
+|---|---|---|---|
+| p04 | 201 s | 7.6 s | 7.4 s |
+| p05 | 512 s | 18.8 s | 18.0 s |
+| p11 | 369 s | 13.7 s | 13.3 s |
+
+Both ~27x realtime. Speed does not separate them.
+
+### `TypeScript`: 13 mentions, 2/13 vs 13/13
+
+| engine | variants observed | correct |
+|---|---|---|
+| SenseVoice | `tscript`(6) `typepescript`(4) `typescript`(2) `tpescript`(1) | **2/13** |
+| **Paraformer** | `typescript`(13) `ellotypescript`(1) | **13/13** |
+
+`ellotypescript` is "hello typescript" run together — not an error. So Paraformer is effectively 13/13.
+
+**This is the part that matters more than accuracy: consistency.** SenseVoice renders the same word
+four different ways across three episodes. A search for `typescript` finds 2 of 13 mentions. A search
+for any single misspelling finds at most 6. Paraformer needs one search.
+
+Per-episode, the difference is visible immediately:
+
+```
+sensevoice p04:  typepescript / tpescript / tscript / typescript
+paraformer p04:  typescript only
+```
+
+### `JS` -> `GS`: both fail identically
+
+| engine | `gs` forms | `js` forms |
+|---|---|---|
+| SenseVoice | 25 | 3 |
+| Paraformer | 25 | 3 |
+
+Exactly equal. The speaker pronounces "JS" with a hard G, so this is a source-audio problem, not a
+model problem. No engine choice fixes it; a `gs`->`js` correction entry does (and it satisfies D14's
+rule, since `gs` is not a Chinese word).
+
+### Vocabulary coverage
+
+Checking ten terms a TypeScript course should say:
+
+| engine | found | absent |
+|---|---|---|
+| SenseVoice | 6/10 | `enum` `interface` `boolean` `string` |
+| Paraformer | 7/10 | `enum` `interface` `boolean` |
+
+Both miss `enum` / `interface` / `boolean`; Paraformer additionally gets `string`. Neither was asked to
+recognize those in a way that produced the English spelling.
+
+## Verdict change
+
+D13 originally chose SenseVoice on the strength of the NameError episode. **This sample reverses
+that**: on a code-heavy episode Paraformer is faster (marginally), covers more vocabulary, and is
+radically more consistent on the single most important term in the video.
+
+SenseVoice's advantage was on Chinese word errors (`字符串`, `报错`), which a correction table handles
+cheaply and safely (D14). Paraformer's advantage is on English identifier spelling, which a correction
+table cannot fix without enumerating every library name in existence.
+
+**Identifiers are the thing that cannot be repaired downstream. That decides it.**
+
 ## Consequence for the patch whitelist
 
 P1–P4 in `design.md` all modify `whisper.js`, which assumes whisper-cli is the engine. Switching to
