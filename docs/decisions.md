@@ -12,7 +12,9 @@ Short ADRs for choices that are easy to get wrong later. Each records the reject
 
 ## D2 — Keep the upstream MCP server, patch a four-line whitelist
 
-**Chosen.** Use `video-context-mcp` as the orchestration shell and confine all source changes to this whitelist:
+> **SUPERSEDED by D16 (2026-11-26).** The whitelist below assumed whisper-cli was the ASR engine. It is not — the engine is FunASR Paraformer, and all four patches were written against a `whisper.js` that no longer gets called. D16 replaces this with interface convergence: `transcribe()` keeps its return shape and the engine stays confined to one file. The table is kept only to explain what was tried.
+
+**Chosen (superseded).** Use `video-context-mcp` as the orchestration shell and confine all source changes to this whitelist:
 
 | Patch | File | Change |
 |---|---|---|
@@ -175,7 +177,7 @@ With that flag the prompt persists across windows, which is what P3 needs to sta
 
 Building from source to get Vulkan on the Arc B390 remains a separate project, not a build flag to flip.
 
-## D11 — SenseVoice is the only remaining option, and its weakness is timestamps
+## D11 — SenseVoice as challenger, and its timestamp weakness
 
 **Chosen.** Benchmark `ggml-small-q8_0` against SenseVoiceSmall before committing to Whisper.
 
@@ -191,7 +193,7 @@ What still decides it is the timestamps. `peek_frame` needs cue-level aim; if `f
 
 Integration cost is real: vcm spawns `whisper-cli` with a fixed argv and reads a VTT file, so a different engine means either a wrapper that mimics that contract or editing `whisper.js` — the latter is outside the P1–P4 whitelist and needs a re-review.
 
-**Not yet verified.** The `funasr-llamacpp-windows-x64-avx2.zip` prebuilt that makes this zero-Python was reported by external review, not confirmed here. `modelscope/FunASR` releases are all `v1.4.x` with no such asset names surfacing in a quick scan, so the packaging may live elsewhere. Verify before planning around it.
+**Verified 2026-11-26.** The prebuilt does exist. `modelscope/FunASR` publishes a `runtime-llamacpp-*` release line; `runtime-llamacpp-v0.2.6` ships `funasr-llamacpp-windows-x64.zip` (5.0 MB), `-avx2.zip` (5.2 MB) and `-vulkan.zip` (15.5 MB), plus CUDA variants. Extracted, it contains `llama-funasr-{cli,paraformer,sensevoice,vad,encoder,embd}.exe`. The earlier scan missed it because it paged only the first 30 of 90 releases. **The Vulkan build is notable: whisper.cpp ships no Windows Vulkan prebuilt, so this is the only path to using the Arc B390 iGPU at all.**
 
 ## D18 — Tag low-confidence segments; there is no confidence API
 
@@ -281,19 +283,26 @@ path. Each is a rule, not a suggestion.
 
 **Why Paraformer over SenseVoice — consistency, not accuracy.**
 
-On a TypeScript course (Bilibili `av371304916`, episodes p04/p05/p11), `TypeScript` is spoken 13 times:
+On a TypeScript course (Bilibili `av371304916`, episodes p04/p05/p11), `TypeScript` is spoken 15 times:
 
 | engine | variants | correct |
 |---|---|---|
-| SenseVoice | `tscript`(6) `typepescript`(4) `typescript`(2) `tpescript`(1) | 2/13 |
-| **Paraformer** | `typescript`(13) | **13/13** |
+| SenseVoice | `tscript`(8) `typepescript`(4) `typescript`(2) `tpescript`(1) | **2/15** |
+| **Paraformer** | `typescript`(14) `hellotypescript`(1) | **15/15** |
 
-SenseVoice spells the same word four ways. A search for `typescript` finds 2 of 13 mentions; a search
-for any one misspelling finds at most 6. Paraformer needs one search. On a transcript-first design the
+(`hellotypescript` is "hello typescript" run together — not a misspelling.)
+
+SenseVoice spells the same word four ways. A search for `typescript` finds 2 of 15 mentions; a search
+for any one misspelling finds at most 8. Paraformer needs one search. In episode p05 the gap is total:
+SenseVoice never once produces `typescript`, Paraformer produces it both times it is said. On a transcript-first design the
 index quality is the product, so variance is a correctness bug.
 
-Speed is a tie (both ~27x realtime). Vocabulary: Paraformer 7/10, SenseVoice 6/10 on ten expected
-terms.
+Speed is a tie (p04 7.6s vs 7.4s, p05 18.8s vs 18.0s, p11 13.7s vs 13.3s — both ~27x realtime).
+
+An earlier revision claimed Paraformer covered 7/10 expected TypeScript terms against SenseVoice's
+6/10. **That test was invalid**: `enum`, `interface` and `boolean` appear in neither engine's output
+because the episodes never discuss them. Chinese-word recall on this corpus is identical at 6/7 for
+both. The only measured difference that holds is `TypeScript` consistency.
 
 **Why the first choice was wrong.** The NameError episode only exercised four common English terms and
 four Chinese words. SenseVoice won that sample on Chinese spelling (`字符串`, `报错`) — errors a
@@ -312,11 +321,9 @@ whisper-cli is the engine. See D16 for how that is resolved.
 one cue for the whole file, measured for both. Cue granularity stays bound to `fsmn-vad`; see D15 for
 why that is acceptable.
 
-### Original reasoning (superseded)
+### Original reasoning (kept for the record, no longer operative)
 
-## D13 — Switch the ASR engine to SenseVoice
-
-**Chosen (superseded).** FunASR `llama-funasr-sensevoice` with `sensevoice-small-q8.gguf` + `fsmn-vad.gguf`, from `modelscope/FunASR` release `runtime-llamacpp-v0.2.6` (Windows x64 AVX2).
+**Former choice.** FunASR `llama-funasr-sensevoice` with `sensevoice-small-q8.gguf` + `fsmn-vad.gguf`, from `modelscope/FunASR` release `runtime-llamacpp-v0.2.6` (Windows x64 AVX2).
 
 **Why.** Measured on real human speech (`docs/asr-engine-comparison.md`), 160.8 s of a Chinese tutorial that names `NameError` explicitly:
 
