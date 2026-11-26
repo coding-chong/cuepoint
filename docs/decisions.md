@@ -65,17 +65,23 @@ The popular claim is that turbo's 4-layer decoder makes it cheap on CPU. It does
 
 The counter-argument is that turbo's 128 mel bins (vs 80) and its larger training corpus may recover the cost through better English-term spelling in code-switched speech.
 
-**Decision — now measured, turbo is out.** See `docs/asr-benchmark.md` for the numbers. On a 79 s synthetic clip with 30 embedded identifiers:
+**Decision — turbo is out; medium vs small is still open.** See `docs/asr-benchmark.md`.
 
-| model | anchors | ×realtime | encode |
-|---|---|---|---|
-| small-q8_0 @8t | 22/30 (73%) | 1.8× | 16.3 s |
-| medium-q5_0 @8t | 23/30 (77%) | 0.8× | 60.0 s |
-| large-v3-turbo-q5_0 @8t | 23/30 (77%) | **0.5×** | 142.3 s |
+The first measurement of this used TTS audio and produced a wrong answer: all three sizes "failed" on the same terms (`EACCES`→`Xs`, `Nginx`→`links`), which was read as an architectural limit. It was not — **the TTS never pronounced those words.** SAPI's G2P renders `EACCES` as "Exes" and `Nginx` as "Links"; the audio contained the mangled form and Whisper transcribed it faithfully. An English voice fails the same way (`Zira`: `EACCES`→"X's"). Technical-identifier benchmarks require real human speech.
 
-One extra term for 3.7× the wall time. And all three mangle the same identifiers identically (`EACCES`→`Xs`, `Nginx`→`links`, `CORS`→`Course`), which says capacity is not the constraint.
+Re-measured on real human audio (Bilibili 「编程八点档」 episode on NameError, 160.8 s):
 
-Turbo's encoder measured **8.7×** small, not the 5.9× the layer/width ratio predicted — mel bins (128 vs 80) add 1.6× more frames. The FLOPs estimate had the right shape and the wrong constant.
+| | small-q8_0 | medium-q5_0 |
+|---|---|---|
+| wall | 14.6 s | 53.8 s |
+| anchors, normalized | 2/5 | **4/5** |
+| `Python` | `拍摄` ✗ | ✓ |
+| `变量` | `辨量` ✗ | ✓ |
+| `NameError` | `name arrow` ✗ | `Name Error` ✓ after normalization |
+
+**Capacity does matter** — the synthetic run hid it. Scoring must strip whitespace: medium writes `Name Error` with every letter correct, and a search that misses that is a broken search, so the retrieval layer needs the same normalization.
+
+Turbo is still out on cost: encoder measured 8.73× small for one more anchor. (An earlier revision of this entry said 5.9× and blamed mel bins; the ratio is actually 7.41 and mel bins cannot affect frame count — `mel.n_len` depends only on `HOP_LENGTH`. The remaining 1.18× is unexplained.)
 
 **Blocker that turned out not to exist.** An earlier draft claimed v1.7.6 predated turbo and might not load its 128 mel bins. Wrong on the date: v1.7.6 is 2025-06-25, turbo support merged in v1.7.1 on 2024-10-07, and x64 binaries ship well past v1.7.6 (see D9). Compatibility is not the constraint; CPU throughput is.
 
@@ -177,13 +183,23 @@ Building from source to get Vulkan on the Arc B390 remains a separate project, n
 
 **The cost, and it is specific to this project.** SenseVoiceSmall is encoder + CTC: the model emits no per-token timestamps. Subtitle timings come from a preceding `fsmn-vad` segmentation pass, so timestamp granularity equals VAD segment granularity. Fifteen seconds of continuous fast speech with no pause becomes one 15-second cue, and `peek_frame` loses its aim. Whisper's remaining moat is exactly this — segment-internal timing.
 
-**Decision — promoted from "challenger" to "the only remaining option".** Every Whisper size landed at 73–77% on the anchor test (see D4 and `docs/asr-benchmark.md`), so the gate written into the PRD fires: the fix is a different family, not a bigger Whisper.
+**Decision — back to "challenger", no longer "the only remaining option".** The promotion came from the synthetic-audio run that has since been retracted (D4). On real human audio, medium scores 4/5 normalized against small's 2/5, so Whisper capacity is doing real work and the family switch is no longer forced by the data.
 
-What still decides it is the timestamps. `peek_frame` needs cue-level aim; if `fsmn-vad` produces 15-second blocks for continuous speech, a transcript-first design degrades to "the answer is somewhere in this minute". Measure segment-length distribution on the same clip before committing.
+What still decides it is the timestamps. `peek_frame` needs cue-level aim; if `fsmn-vad` produces 15-second blocks for continuous speech, a transcript-first design degrades to "the answer is somewhere in this minute". Measure segment-length distribution on the same real clip before committing.
+
+**Cheapest next test.** SenseVoice on the same three Bilibili episodes, same 5 anchors, same normalization. If it scores 4–5/5 while medium stays at 4/5, the only remaining argument for it is speed (~20× realtime vs medium's 3×), which is a much weaker reason to accept worse timestamps.
 
 Integration cost is real: vcm spawns `whisper-cli` with a fixed argv and reads a VTT file, so a different engine means either a wrapper that mimics that contract or editing `whisper.js` — the latter is outside the P1–P4 whitelist and needs a re-review.
 
 **Not yet verified.** The `funasr-llamacpp-windows-x64-avx2.zip` prebuilt that makes this zero-Python was reported by external review, not confirmed here. `modelscope/FunASR` releases are all `v1.4.x` with no such asset names surfacing in a quick scan, so the packaging may live elsewhere. Verify before planning around it.
+
+## D12 — Normalize text before matching, everywhere
+
+**Chosen.** Strip whitespace and lowercase on both sides of every anchor comparison, and apply the same normalization in the retrieval layer.
+
+**Why.** Medium transcribes `NameError` as `Name Error` — two words, one space. Every letter is right. Exact substring matching scores that as a miss and reports 3/5 where the true score is 4/5. The measurement error was mine, but the underlying issue is real: a user searching `NameError` against that transcript gets nothing.
+
+**Consequence.** The T4 retrieval acceptance test cannot be "does the query string appear"; it has to be "does the query match after normalization". Any later BM25 or embedding layer needs the same treatment, and the normalization must be applied when *indexing*, not only when querying, or the two sides will not line up.
 
 ## D10 — Name is contested; do not publish to npm yet
 
