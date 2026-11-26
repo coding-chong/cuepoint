@@ -202,6 +202,7 @@ Integration cost is real: vcm spawns `whisper-cli` with a fixed argv and reads a
 | `字符穿` / `字服穿` -> `字符串` | `处` -> `True` |
 | `抱错` / `暴错` -> `报错` | `因` -> `in` |
 | `辨量` -> `变量` | `一夫` -> `if` |
+| `gs代码` / `gs文件` -> `js代码` / `js文件` | `数` -> `number` |
 
 **Why.** `处理`, `到处`, `用处` are high-frequency Chinese words. A rule that rewrites `处` to `True` corrupts every transcript that mentions 处理, and breaks Chinese search at the same time. `字符穿` and `辨量` are not words in any variety of Chinese, so the false-positive rate is near zero.
 
@@ -233,9 +234,53 @@ Integration cost is real: vcm spawns `whisper-cli` with a fixed argv and reads a
 
 **Caveat.** Neither study measured Chinese programming videos. The direction is well supported; the exact magnitude is not. Measure `dt = t_screen_stable - t_speech` on 15 sampled moments in the local Bilibili series before quoting a number anywhere.
 
+## D13 — Switch the ASR engine to FunASR; **Paraformer**, not SenseVoice
+
+> **Revised 2026-11-26.** This ADR first chose SenseVoice on the strength of one episode. A second,
+> code-heavy sample reversed the choice. The original reasoning is kept below because the reason it
+> was wrong is instructive.
+
+**Chosen.** FunASR `llama-funasr-paraformer` with `paraformer-q8.gguf` + `fsmn-vad.gguf`, from
+`modelscope/FunASR` release `runtime-llamacpp-v0.2.6` (Windows x64 AVX2). No Python at runtime.
+
+**Why Paraformer over SenseVoice — consistency, not accuracy.**
+
+On a TypeScript course (Bilibili `av371304916`, episodes p04/p05/p11), `TypeScript` is spoken 13 times:
+
+| engine | variants | correct |
+|---|---|---|
+| SenseVoice | `tscript`(6) `typepescript`(4) `typescript`(2) `tpescript`(1) | 2/13 |
+| **Paraformer** | `typescript`(13) | **13/13** |
+
+SenseVoice spells the same word four ways. A search for `typescript` finds 2 of 13 mentions; a search
+for any one misspelling finds at most 6. Paraformer needs one search. On a transcript-first design the
+index quality is the product, so variance is a correctness bug.
+
+Speed is a tie (both ~27x realtime). Vocabulary: Paraformer 7/10, SenseVoice 6/10 on ten expected
+terms.
+
+**Why the first choice was wrong.** The NameError episode only exercised four common English terms and
+four Chinese words. SenseVoice won that sample on Chinese spelling (`字符串`, `报错`) — errors a
+correction table fixes cheaply (D14). It lost on English identifiers — errors no correction table can
+fix without enumerating every library name in existence. **Identifiers are the unrepairable class, so
+they decide the choice.**
+
+**A shared failure, not a differentiator.** `JS` comes out as `gs` **identically** in both engines
+(25 `gs` forms, 3 `js` forms each). The speaker says it with a hard G. Fix with a `gs`->`js` entry —
+allowed under D14 since `gs` is not a Chinese word.
+
+**What this costs.** R8's whitelist is dead as written: P1-P4 all edit `whisper.js`, which assumes
+whisper-cli is the engine. See D16 for how that is resolved.
+
+**What it does not fix.** Neither FunASR model has its own timestamps — `--srt` without `--vad` emits
+one cue for the whole file, measured for both. Cue granularity stays bound to `fsmn-vad`; see D15 for
+why that is acceptable.
+
+### Original reasoning (superseded)
+
 ## D13 — Switch the ASR engine to SenseVoice
 
-**Chosen.** FunASR `llama-funasr-sensevoice` with `sensevoice-small-q8.gguf` + `fsmn-vad.gguf`, from `modelscope/FunASR` release `runtime-llamacpp-v0.2.6` (Windows x64 AVX2). Paraformer is kept as an equal-accuracy alternative.
+**Chosen (superseded).** FunASR `llama-funasr-sensevoice` with `sensevoice-small-q8.gguf` + `fsmn-vad.gguf`, from `modelscope/FunASR` release `runtime-llamacpp-v0.2.6` (Windows x64 AVX2).
 
 **Why.** Measured on real human speech (`docs/asr-engine-comparison.md`), 160.8 s of a Chinese tutorial that names `NameError` explicitly:
 
