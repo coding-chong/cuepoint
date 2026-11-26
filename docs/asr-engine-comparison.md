@@ -134,6 +134,49 @@ Checking ten terms a TypeScript course should say:
 Both miss `enum` / `interface` / `boolean`; Paraformer additionally gets `string`. Neither was asked to
 recognize those in a way that produced the English spelling.
 
+## Follow-up verification (same day)
+
+Three claims from the review round were checked against the audio instead of accepted.
+
+### 1. `TypeScript` totals, all three episodes
+
+```
+SenseVoice:  tscript(8) typepescript(4) typescript(2) tpescript(1)   -> 2/15 correct
+Paraformer:  typescript(14) hellotypescript(1) ellotypescript(1)      -> 15/15 correct
+```
+
+`hello`/`ello` prefixes are "hello typescript" run together, not misspellings. In episode p05 the
+gap is starkest: SenseVoice never produces `typescript` even once (`tscript` twice), while Paraformer
+produces it correctly both times it is said.
+
+### 2. The `enum` / `interface` / `boolean` gap was a test bug, not a model bug
+
+An earlier revision reported Paraformer at 7/10 and SenseVoice at 6/10 on ten expected TypeScript
+terms. Checking the audio directly: **neither engine contains `enum`, `interface` or `boolean` anywhere
+in these three episodes**, so the speaker never said them — p04 is "install the compiler", p05 is
+"compile and run", p11 is "type inference". Those terms were never in the sample.
+
+The review raised a real mechanism worth knowing: Paraformer's CIF integrator can drop a word
+entirely rather than misspell it when the accumulated alpha never reaches the emission threshold,
+which would look identical to "the speaker did not say it" in the transcript. **That hypothesis is not
+supported or refuted by this sample** — it needs an episode that actually discusses `enum`.
+
+### 3. SenseVoice's Chinese advantage does not generalize
+
+On the TypeScript episodes, Chinese-word recall is **identical**:
+
+| engine | anchors | missed |
+|---|---|---|
+| SenseVoice | 6/7 | `作用域` |
+| Paraformer | 6/7 | `作用域` |
+
+(`作用域` is absent from both because nobody discusses scope in these episodes.)
+
+SenseVoice's advantage was real on the NameError episode — it fixed `字符串` and `报错` where Whisper
+failed — but it is specific to that exception-tutorial vocabulary, not a general Chinese edge. This
+weakens the "must have a high-coverage Chinese correction table" argument for choosing SenseVoice:
+on general technical speech the two engines are level.
+
 ## Verdict change
 
 D13 originally chose SenseVoice on the strength of the NameError episode. **This sample reverses

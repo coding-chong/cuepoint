@@ -193,6 +193,42 @@ Integration cost is real: vcm spawns `whisper-cli` with a fixed argv and reads a
 
 **Not yet verified.** The `funasr-llamacpp-windows-x64-avx2.zip` prebuilt that makes this zero-Python was reported by external review, not confirmed here. `modelscope/FunASR` releases are all `v1.4.x` with no such asset names surfacing in a quick scan, so the packaging may live elsewhere. Verify before planning around it.
 
+## D18 — Tag low-confidence segments; there is no confidence API
+
+**Fact.** `llama-funasr-paraformer` exposes no token or segment confidence. Its output path is argmax over logits; `--ids` prints vocabulary integer IDs, not probabilities or CIF alphas. Without editing the C++ there is no signal to read.
+
+**Chosen.** Two zero-cost heuristics applied during ingest, tagging segments rather than dropping them:
+
+| tag | trigger |
+|---|---|
+| `suspectAscii` | a run of `[a-zA-Z]{2,}` that is absent from a ~30-50k word list (common English + language keywords + common library names) **and** breaks normal camel/snake splitting |
+| `lowCharRate` | segment longer than 2 s with fewer than 1.8 effective characters per second, against a 3.0-6.0 normal range for Chinese technical speech |
+
+`lowCharRate` exists specifically to catch Paraformer's CIF failure mode, where a word is dropped rather than misspelled.
+
+**How retrieval uses the tags.** Matching stays exact (normalized) everywhere; only tagged segments get a fuzzy fallback — for identifiers of length >= 5, allow edit distance <= 2 or substring containment, so `ellotypescript` still matches `typescript`. Frame selection also grabs one extra stable frame around tagged segments, since that is where the on-screen text is most likely to disambiguate what was said.
+
+**Why tag rather than repair.** A wrong automatic rewrite cannot be detected downstream; a tag can. The agent seeing `suspectAscii` knows to prefer the frame over the transcript.
+
+## D17 — Adapter pitfalls when replacing whisper-cli with FunASR
+
+Six failure modes that are invisible until a long video is processed on a machine with a non-ASCII
+path. Each is a rule, not a suggestion.
+
+**1. Never forward whisper's argv.** `llama-funasr-paraformer` accepts only `-m -a --vad --vad-maxseg --srt --ids`. Passing `-ovtt -of -pp -np -l` makes it exit immediately, and vcm's existing code does pass all of those. Whitelist the flags.
+
+**2. SRT is not VTT.** SRT uses a comma for milliseconds (`00:01:23,456`) where VTT uses a period, needs no `WEBVTT` header, and separates blocks by index numbers. If upstream still parses VTT, convert explicitly rather than pretending they are the same format.
+
+**3. Split blocks on `/\r?\n\r?\n/`.** Windows emits CRLF; a hardcoded `split('\n\n')` silently yields one giant block.
+
+**4. Never concatenate stdout chunks as strings.** A 1-hour SRT exceeds the 64 KB pipe buffer, and a three-byte Chinese character split across a chunk boundary becomes `\uFFFD`, destroying exactly the keyword being searched for. Push Buffers and `Buffer.concat` at the end, or use `StringDecoder`.
+
+**5. Force the temp audio path to ASCII.** A C++ binary on Chinese Windows may `fopen` a path Node passes as UTF-8 using the ANSI code page, yielding ENOENT on `D:\课程\TypeScript\p04.wav`. Extract to a deterministic ASCII cache directory.
+
+**6. Pin the WAV format and replace the timeout policy.** The front end expects 16 kHz mono `pcm_s16le`; feeding 48 kHz or stereo shifts every timestamp by the sample-rate ratio instead of failing. And whisper's `-pp` progress stream no longer exists, so a watchdog tuned to "no stderr for N seconds" will kill healthy long runs — bound the timeout from audio duration instead.
+
+**Concurrency.** Whisper and FunASR both saturate SIMD. Serialize ASR jobs to one at a time in the ingest queue rather than letting several compete.
+
 ## D14 — Chinese-text correction: only for non-words
 
 **Chosen.** A static correction table is allowed only for renderings that are not legal Chinese words.
