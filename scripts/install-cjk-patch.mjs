@@ -92,8 +92,8 @@ const EDITS = [
   },
   {
     file: join(DIST, 'pipeline', 'vtt.js'),
-    marker: 'opts.maxChars ?? 80',
-    label: 'vtt.js: 80-character merge threshold',
+    marker: 'maxDurationMs',
+    label: 'vtt.js: 80-char + 12s merge caps',
   },
 ];
 
