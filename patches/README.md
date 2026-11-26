@@ -1,28 +1,147 @@
 # Patches against video-context-mcp
 
-Two localized changes only. Everything else goes through environment variables or an outer wrapper.
+The installed package is a build artifact: `dist/` holds compiled JS with no TypeScript
+source available. Patches are therefore applied to `dist/` and tracked here.
 
-| Patch | Target | Purpose |
-|---|---|---|
-| P1 | `src/pipeline/ocr.ts` | Make Tesseract language configurable (default `chi_sim+eng`) — upstream hardcodes `eng` |
-| P2 | `src/pipeline/whisper.ts` | Make ASR language explicit (default `zh`) — upstream hardcodes `-l auto` |
+> **Status (2026-11-26): P3 is applied to the local install and under test.** P1 and P2 are
+> drafted but **not applied**. See the table.
+
+| Patch | Target | Purpose | Applied? |
+|---|---|---|---|
+| P1 | `dist/pipeline/ocr.js:108` | Make the Tesseract language configurable (default `chi_sim+eng`) — upstream hardcodes `'eng'` | **No** |
+| P2 | `dist/pipeline/whisper.js:132` | Replace the whisper argv with FunASR's — upstream calls whisper-cli | **No** |
+| P3 | `dist/db.js`, `dist/pipeline/ingest.js`, `dist/tools/search-videos.js`, plus new `dist/normalize.js` and `dist/query-route.js` | Make keyword search work for Chinese (ADR D21/D22) | **Yes** |
+
+## P3 — Chinese keyword search
+
+### The defect
+
+Both FTS5 tables were created `tokenize='porter unicode61'`. `unicode61` treats a run of
+CJK characters as **one token**, so a transcript of `出现nameerror的第一种情况可能是字符串变量`
+indexes as a single term. Measured against the project's own `better-sqlite3` (SQLite 3.53.2):
+
+```
+query '出现nameerror的第一种情况可能是字符串变量'  -> 1 hit   (the whole run)
+query '字符串'                                    -> 0 hits
+query '变量'                                      -> 0 hits
+query 'nameerror'                                 -> 0 hits
+query 'webpack'                                   -> 1 hit   (ASCII tokenises correctly)
+```
+
+English identifiers were searchable; Chinese was not. Two of the three ranked lists in
+`search_videos` were dead for the primary use case.
+
+### The change
+
+| File | Change |
+|---|---|
+| `dist/normalize.js` **(new)** | `normalizeText`, `normalizeWithMap` (offset table), `escapeLike`, `hasCjk` |
+| `dist/query-route.js` **(new)** | `Intl.Segmenter` routing: ≥3 chars to trigram, <3 to LIKE |
+| `dist/db.js` | `text_norm` columns; both FTS tables to `tokenize='trigram'`; six triggers rewritten; `vcm_normalize` SQL function; migration 9 |
+| `dist/pipeline/ingest.js` | Both INSERTs compute `text_norm` |
+| `dist/tools/search-videos.js` | Routed FTS + LIKE queries, `snippet()` removed, JS highlighting, `RECALL = 60` |
+
+### Why these specific choices
+
+**Trigram, not a CJK tokenizer.** `trigram` ships with SQLite; no extension to build.
+
+**The index holds normalized text, not raw text.** `LIKE` is ASCII-case-insensitive but
+space-sensitive:
+
+```
+'NameError was thrown' LIKE '%nameerror%'  -> match
+'Name Error was thrown' LIKE '%nameerror%' -> NO match
+```
+
+Indexing raw text would make trigram and LIKE disagree, defeating the normalization.
+
+**The whole query is also sent to trigram.** `Intl.Segmenter` splits `字符串` into
+`字符` + `串`; dropping the single character leaves only a fragment to highlight. Keeping the
+whole phrase as an additional OR-ed term restores the full highlight.
+
+**A natural-language question is never sent to trigram whole.** Trigram matches contiguous
+substrings only:
+
+```
+row   : 异步调用的时候老是报错不知道怎么办
+query : 怎么解决异步报错        -> trigram 0 hits (both keywords present, not contiguous)
+```
+
+**`snippet()` had to go.** Trigram makes each token three characters, so `max_tokens = 14`
+truncates `webpack` to `«webp»`; and the LIKE path cannot call `snippet()` at all, which
+would have made the three ranked lists return differently shaped results.
+
+### Applying
+
+```bash
+node scripts/install-cjk-patch.mjs           # copy the two new files into dist/
+node scripts/install-cjk-patch.mjs --check   # verify all five markers are present
+node scripts/install-cjk-patch.mjs --revert  # restore from artifacts/vcm-dist-backup
+```
+
+The script copies the two new modules and rewrites their `.mjs` import specifier. It does
+**not** edit the three existing `dist/` files — `--check` only reports whether those edits are
+present. Reapply them from the diffs below after an upstream upgrade.
+
+### Rollback
+
+`artifacts/vcm-dist-backup/` holds the pre-patch `dist/` (136 files, 507,046 bytes, verified
+byte-identical at copy time). Restoring the directory reverts everything, including the
+schema changes. Delete `dist/normalize.js` and `dist/query-route.js` afterwards.
+
+An existing database does **not** need to be discarded: migration 9 adds the columns,
+backfills `text_norm`, drops the two virtual tables and recreates them. It is idempotent —
+a second open writes nothing.
+
+### Verifying
+
+```bash
+node --test "test/*.test.mjs"   # 22 tests: unit + real-SQLite integration
+```
+
+Then, over a live MCP connection:
+
+```
+search_videos "字符串"            -> hits, highlighted «字符串»
+search_videos "变量"              -> hits (2-char path, LIKE)
+search_videos "怎么解决异步报错"   -> hits (segmented, neither keyword contiguous)
+search_videos "Name Error"        -> hits the same rows as "NameError"
+```
+
+## P1 — OCR language
+
+`dist/pipeline/ocr.js:108` hardcodes `createWorker('eng', OEM.LSTM_ONLY, ...)`.
+
+**Scope correction:** this only affects the **wasm** backend. The native path
+(`ocrNative`, `ocr.js:83-96`) shells out to `tesseract` and takes the language from the
+binary's own configuration, never reading that string. On this machine `tesseract` is not on
+PATH and `VCM_TESSERACT_BIN` is unset, so `ocrFrame` (`ocr.js:160-170`) resolves to wasm and
+the patch does take effect.
+
+## P2 — ASR engine
+
+`dist/pipeline/whisper.js:132` still builds whisper-cli's argv:
+
+```js
+const args = ['-m', modelPath, '-f', wavPath, '-ovtt', '-of', outBase, '-pp', '-np'];
+if (!isEnglishOnlyModel(modelPath)) args.push('-l', 'auto');
+```
+
+This is the **next** piece of work, not a completed patch. Two facts from the source that the
+replacement must honour:
+
+1. `transcribeToVtt` reads `${outBase}.vtt` **from disk** (`whisper.js:334`), so the adapter
+   must write a `WEBVTT` file with **period**-separated milliseconds. `vtt.js:6` requires a
+   period; an SRT file parses to `[]` **without throwing**.
+2. `nativeWhisperAvailable` probes with `binary --help` (`whisper.js:171-180`). That answers
+   "is this installed", never "does it accept this argv", so an engine swap passes the gate
+   and fails later inside `child.on('close')` with a message naming the binary.
 
 ## Why not patch frame size
 
-Upstream already stores frames as JPEG with `STORE_WIDTH = 1280`. Re-verify after every upgrade:
+Upstream already stores frames as JPEG with `STORE_WIDTH = 1280`. Re-verify after every
+upgrade:
 
 ```bash
-grep -n "STORE_WIDTH" node_modules/@smallthinkingmachines/video-context-mcp/dist/**/*.js
+grep -rn "STORE_WIDTH" node_modules/@smallthinkingmachines/video-context-mcp/dist/
 ```
-
-## Applying
-
-Keep each change as a `.patch` file next to this README so an upstream bump is a replay, not a re-discovery:
-
-```bash
-git -C <upstream checkout> apply ../patches/P1-ocr-language.patch
-```
-
-## Rollback
-
-Revert the single line. No data migration is involved: OCR language and ASR language only affect new ingests.
