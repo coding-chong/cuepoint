@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { routeQuery, buildFtsMatch, TRIGRAM_MIN } from '../src/query-route.mjs';
+import { routeQuery, buildFtsMatch, TRIGRAM_MIN } from '../runtime/query-route.js';
 
 test('TRIGRAM_MIN is 3 because trigram needs three characters', () => {
   assert.equal(TRIGRAM_MIN, 3);

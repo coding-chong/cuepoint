@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-import { normalizeText, escapeLike } from '../src/normalize.mjs';
-import { routeQuery, buildFtsMatch } from '../src/query-route.mjs';
+import { normalizeText, escapeLike } from '../runtime/normalize.js';
+import { routeQuery, buildFtsMatch } from '../runtime/query-route.js';
 
 // better-sqlite3 ships with video-context-mcp; the patch runs against the same engine.
 const Database = (await import(

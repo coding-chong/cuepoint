@@ -10,7 +10,7 @@ import {
   runFunAsr,
   DEFAULT_VAD_MAXSEG_MS,
   FUNASR_ALLOWED_FLAGS,
-} from '../src/funasr-adapter.mjs';
+} from '../runtime/funasr-adapter.js';
 
 const DIST = 'file:///' + process.env.APPDATA.replace(/\\/g, '/') + '/npm/node_modules/@smallthinkingmachines/video-context-mcp/dist';
 const { parseVtt } = await import(DIST + '/pipeline/vtt.js');

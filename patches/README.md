@@ -1,15 +1,26 @@
 # Patches against video-context-mcp
 
 The installed package is a build artifact: `dist/` holds compiled JS with no TypeScript
-source available. Patches are therefore applied to `dist/` and tracked here.
+source available. Patches were therefore applied to `dist/` and tracked here.
 
-> **Status (2026-11-26): P2 and P3 are applied to the local install.** P1 is drafted but **not applied**. See the table.
+> **This document is now background, not procedure.** The patched code was ejected into
+> [`runtime/`](../runtime/README.md), so the code itself is the source of truth and there is
+> nothing left to install. What remains valuable here is the evidence: for each patch, the
+> measurement that showed the upstream behaviour was broken. That evidence is not reproducible
+> from the diff, because the diff only shows what the fix was, not why it was needed.
+>
+> Superseded mechanics, kept only so older notes still parse: `scripts/install-cjk-patch.mjs`
+> (marker check / apply / revert) was deleted with the eject. The equivalent today is
+> `npm run runtime:check`, which asserts the invariants each patch was defending.
+
+> **Status (2026-11-27): all three are present in `runtime/`.** P1 (Chinese OCR language) is in
+> `runtime/pipeline/ocr.js`. OCR itself stays off by default per ADR D25.
 
 | Patch | Target | Purpose | Applied? |
 |---|---|---|---|
-| P1 | `dist/pipeline/ocr.js:108` | Make the Tesseract language configurable (default `chi_sim+eng`) — upstream hardcodes `'eng'` | **No** |
-| P2 | `dist/pipeline/whisper.js`, `dist/config.js`, plus new `dist/funasr-adapter.js` | Dispatch to FunASR when the model is a `.gguf`; refuse the silent transformers fallback | **Yes** |
-| P3 | `dist/db.js`, `dist/pipeline/ingest.js`, `dist/tools/search-videos.js`, plus new `dist/normalize.js` and `dist/query-route.js` | Make keyword search work for Chinese (ADR D21/D22) | **Yes** |
+| P1 | `runtime/pipeline/ocr.js` | Make the Tesseract language configurable (default `chi_sim+eng`) — upstream hardcodes `'eng'` | **Yes** (OCR itself off by default, D25) |
+| P2 | `runtime/pipeline/whisper.js`, `runtime/config.js`, plus new `runtime/funasr-adapter.js` | Dispatch to FunASR when the model is a `.gguf`; refuse the silent transformers fallback | **Yes** |
+| P3 | `runtime/db.js`, `runtime/pipeline/ingest.js`, `runtime/tools/search-videos.js`, plus new `runtime/normalize.js` and `runtime/query-route.js` | Make keyword search work for Chinese (ADR D21/D22) | **Yes** |
 
 ## P3 — Chinese keyword search
 
@@ -85,13 +96,15 @@ the terms, so a row matching three terms outranks a row matching one.
 truncates `webpack` to `«webp»`; and the LIKE path cannot call `snippet()` at all, which
 would have made the three ranked lists return differently shaped results.
 
-### Applying
+### Where it lives now
 
-```bash
-node scripts/install-cjk-patch.mjs           # copy the two new files into dist/
-node scripts/install-cjk-patch.mjs --check   # verify all five markers are present
-node scripts/install-cjk-patch.mjs --revert  # restore from artifacts/vcm-dist-backup
-```
+In `runtime/`. The relevant files are `db.js` (schema, triggers, `text_norm`),
+`pipeline/ingest.js` (writing `text_norm`), `tools/search-videos.js` (routing, ranking,
+highlighting) and the two added modules `normalize.js` and `query-route.js`.
+
+`npm run runtime:check` asserts the two invariants that would otherwise regress silently:
+both FTS tables still use `trigram` over `text_norm`, and the single-character guard in
+`query-route.js` is still present.
 
 The script copies the two new modules and rewrites their `.mjs` import specifier. It does
 **not** edit the three existing `dist/` files — `--check` only reports whether those edits are
@@ -176,8 +189,9 @@ if the engine is missing, say so.
 
 ### Applying
 
-`scripts/install-cjk-patch.mjs` copies `funasr-adapter.js` alongside the other two modules.
-The `whisper.js` and `config.js` edits are not scripted — `--check` reports whether the
+In `runtime/`. `funasr-adapter.js` sits alongside the other modules and `whisper.js`
+dispatches to it on a `.gguf` model. `runtime:check` asserts the dispatch is still wired;
+the previous note about unscripted edits no longer applies, because there are no edits —
 `assertFunAsrModel` marker is present.
 
 ### Verifying

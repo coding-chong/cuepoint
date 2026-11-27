@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeText, normalizeWithMap, escapeLike, hasCjk } from '../src/normalize.mjs';
+import { normalizeText, normalizeWithMap, escapeLike, hasCjk } from '../runtime/normalize.js';
 
 test('normalizeText strips whitespace and punctuation, lowercases', () => {
   assert.equal(normalizeText('Name Error 出现'), 'nameerror出现');
