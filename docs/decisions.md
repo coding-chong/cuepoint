@@ -677,6 +677,107 @@ Whisper and FunASR both saturate SIMD. One job at a time in the ingest queue.
 
 **The discipline that replaces the whitelist.** Keep every change inside one interface: `transcribe()` keeps its return shape (`segments[{start,end,text}]`), only its internals and `manifest.js`'s tool definitions change. Swapping SenseVoice for Paraformer or Fun-ASR-Nano later then stays confined to one file and cannot leak into ingest or retrieval.
 
+## D29 — Own the runtime; a dependency you cannot read is a dependency you cannot debug
+
+For weeks this project existed as 27 ADRs, 48 tests and three patch installers wrapped around a
+compiled package in `node_modules`. The patches were real and the tests were real, but the code
+they protected was a black box reached only through string markers.
+
+That arrangement failed twice in ways nothing else could catch. `env.remoteHost` was never set, so
+an unreachable `huggingface.co` meant the embedding model silently never downloaded and semantic
+search ran zero times — for the entire life of the feature. Then `defaultArtifactPath` appended a
+revision directory that transformers.js omits for `main`, so a byte-perfect model file failed an
+integrity check and the error message pointed at the file, not the path.
+
+Neither was reachable by reading a diff of a file nobody had opened.
+
+### What the eject produced
+
+| commit | contents |
+|---|---|
+| 1 | the pristine 0.8.0 build, verified marker-free |
+| 2 | the same tree with the patches — **10 files, +346 −57** |
+
+`git diff` between them is the complete change list. Before, answering "what did we change?"
+meant diffing against a backup of a global install. After, it is one command.
+
+Only runtime `.js` moved: 34 files, 219 KB. The upstream `dist/` also carried 34 `.d.ts`, 34
+`.d.ts.map` and 34 `.js.map` (279 KB) for a build nobody compiles. Type declarations are not
+source, and copying them would have doubled the apparent surface for no benefit.
+
+### What the move itself exposed
+
+Two more silent degradations, both from the same root cause — a path that was correct only at
+the old depth:
+
+1. `vendor/` was not carried over, because only `.js` was matched. transformers.js could not be
+   imported, so semantic search fell back to literal matching.
+2. After adding it, `'../../vendor/transformers.node.min.mjs'` still resolved one directory too
+   high: upstream sat at `dist/pipeline/embed.js`, this tree sits at `pipeline/embed.js`.
+   `whisper.js` catches that import failure, so again the only symptom was one sentence saying
+   semantic search was unavailable.
+
+Both are now covered by `test/mcp-e2e.test.mjs`, which spawns the real server and asserts that
+sentence is absent. Verified by deletion: hiding `runtime/vendor/` fails the suite with the
+probable cause in the message.
+
+### Two things that were not true
+
+**"Ejecting removes the restart cost."** It does not. The runtime is still a long-lived MCP
+stdio child holding modules in memory; editing a file still needs a restart to take effect. What
+removes the cost is testing through a spawned process instead of through `dsh`, which this commit
+also adds.
+
+**"A marker check proves correctness."** The old installer verified 15 strings were present in
+`node_modules`. It could not detect a file being reverted, did not survive a reinstall, and said
+nothing about whether the strings were still the right strings. `scripts/check-runtime.mjs`
+replaces it with 9 invariants, each annotated with the failure that motivated it — still a
+presence check, but at least the reasons are recorded next to the assertions.
+
+### Pruning is deliberately unfinished
+
+All eleven MCP tools, the `yt-dlp` download path and assorted dead branches came along. Deleting
+them blind during a move would trade a known large surface for an unknown smaller one. The
+inventory is a follow-up task, and it comes before adding features, not after.
+
+## D28 — Keep mean pooling; the recommended alternative measured worse on real data
+
+`bge-small-zh-v1.5` is trained for `cls` pooling and every guide says so, while
+`pipeline/embed.js` hardcodes `pooling: 'mean'`. Changing one word looked free, and on five
+synthetic sentences it looked like an improvement:
+
+| pooling | same-topic | unrelated | spread |
+|---|---|---|---|
+| mean | 0.509 | 0.273 | 0.275 |
+| cls | 0.535 | 0.242 | **0.326** |
+
+On the real 143-segment transcript, with a query whose answer is a specific passage —「这个作者
+有没有双标」, asking what standard an author judges their own writing by — the ordering reverses:
+
+| config | top-1 | top-2 | top-3 | where the best answer ranks |
+|---|---|---|---|---|
+| **mean (kept)** | 18:48 | **18:34** | 8:09 | **2nd** |
+| cls | 18:48 | 8:09 | 19:55 | **not in top 3** |
+| mixed: mean docs, cls query | 18:48 | 8:09 | 18:34 | 3rd |
+
+18:34 is *「…我这么写读者会不会骂我 别的角色的粉丝会不会骂这个角色，而不是我这么写符不符合角色和
+故事的逻辑」* — the passage that actually answers the question. `cls` pushes it out of the top
+three; `mean` ranks it second.
+
+A five-sentence spread is not evidence about retrieval. The synthetic set had one same-topic pair
+and one unrelated pair, so a metric computed on it mostly measures those two sentences. The real
+measurement has 143 candidates competing.
+
+### The mixed-pooling warning, tested rather than assumed
+
+Mixing spaces is a real hazard and top-1 survived it here (18:48 either way), but the margins
+collapse: an in-space same-topic pair scores 0.505 while a cross-space pair scores ~0.90
+regardless of relatedness. The ranking held by luck of the candidate pool, not by the geometry.
+
+**So the rule stands:** never mix. If the model or its pooling ever changes, the stored vectors
+must be rebuilt. What does not stand is switching to `cls` on the strength of the synthetic
+number.
+
 ## D27 — The embedding route never ran, and the default model was English
 
 D25 established that OCR was off. D24 fixed segment granularity. Through all of it, the
