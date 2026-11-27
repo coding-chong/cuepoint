@@ -38,21 +38,32 @@ export function routeQuery(query) {
     // Falling back to the whole query keeps the search from silently matching nothing.
     let effective = terms.length > 0 ? terms : [whole];
 
-    // Single CJK characters carry almost no signal in a LIKE scan: `%报%` matches
-    // a large fraction of any Chinese technical transcript, so OR-ing such a term
-    // in floods the result list with noise. Drop them once a longer term exists.
-    // A query that IS a single character is kept, because that is what was asked.
-    if (effective.length > 1) {
-        const longer = effective.filter((t) => t.length > 1);
-        if (longer.length > 0)
-            effective = longer;
-    }
+    // Single CJK characters carry almost no signal in a LIKE scan: `%露%` matches
+    // 露出, 透露 and 露面; `%亚%` matches 亚洲 and 亚军. OR-ing them in floods the
+    // result list, and worse, it manufactures hits: a search for 厌男厌女 "found"
+    // a segment that actually said 艳男艳女 only because a different sentence in
+    // that segment contained 挺厌你们. That is a false positive wearing the
+    // costume of a recall win.
+    //
+    // So single characters never become search terms on their own. When the phrase
+    // they came from is longer than one character, the phrase replaces them (added
+    // below). When a query really is a single character, it stays — but only ever
+    // as the whole query, never as a fragment of a longer one.
+    const longer = effective.filter((t) => t.length > 1);
+    if (longer.length > 0)
+        effective = longer;
+    else if (whole.length > 1)
+        effective = [];
 
     // Segmentation is lossy: 引号 becomes 引 + 号, and 字符串 becomes 字符 + 串. The
     // phrase itself is what the user typed and what should be highlighted, so keep
     // it whenever it is longer than a single character.
     if (whole.length > 1 && !effective.includes(whole))
         effective = [whole, ...effective];
+
+    // Guard: a non-empty query must never route to zero terms.
+    if (effective.length === 0)
+        effective = [whole];
 
     // A two-character phrase has no trigram path, so it would fall through to
     // LIKE '%引%' OR '%号%' - which matches most of a Chinese technical transcript.
