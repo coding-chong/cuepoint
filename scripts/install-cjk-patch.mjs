@@ -95,6 +95,16 @@ const EDITS = [
     marker: 'maxDurationMs',
     label: 'vtt.js: 80-char + 12s merge caps',
   },
+  {
+    file: join(DIST, 'pipeline', 'embed.js'),
+    marker: 'hf-mirror.com',
+    label: 'embed.js: reachable model mirror + main-revision path',
+  },
+  {
+    file: join(DIST, 'config.js'),
+    marker: 'bge-small-zh-v1.5',
+    label: 'config.js: Chinese embedding model',
+  },
 ];
 
 function check() {

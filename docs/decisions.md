@@ -677,6 +677,61 @@ Whisper and FunASR both saturate SIMD. One job at a time in the ingest queue.
 
 **The discipline that replaces the whitelist.** Keep every change inside one interface: `transcribe()` keeps its return shape (`segments[{start,end,text}]`), only its internals and `manifest.js`'s tool definitions change. Swapping SenseVoice for Paraformer or Fun-ASR-Nano later then stays confined to one file and cannot leak into ingest or retrieval.
 
+## D27 — The embedding route never ran, and the default model was English
+
+D25 established that OCR was off. D24 fixed segment granularity. Through all of it, the
+third retrieval route — dense vectors — had never executed once: `cache/transformers` did
+not exist, and every measurement so far ran on FTS + LIKE only.
+
+Two independent faults, both silent, both discovered only by trying to use it.
+
+### Fault 1: the download could never succeed
+
+`huggingface.co` is unreachable from this machine. `hf-mirror.com` serves the same files and
+answers in ~2 s. Nothing set `env.remoteHost`, so the first model load failed, the cache
+directory was never created, and because every other feature kept working there was nothing
+to notice.
+
+### Fault 2: the integrity check validated a path nothing wrote
+
+`defaultArtifactPath` built `transformers/<model>/<revision>/onnx/model_quantized.onnx`.
+transformers.js omits the revision directory when the revision is `main`, so the downloader
+wrote `transformers/<model>/onnx/...` and the check looked elsewhere. Every load then failed
+with *the downloaded embedding artifact failed integrity validation* — while the file on disk
+matched both the size and the sha256 recorded in the source exactly.
+
+A misleading error message is worse than no message: it sent me to re-download a file that
+was already byte-perfect.
+
+### The model itself was wrong for the job
+
+`DEFAULT_EMBED_MODEL` was `Xenova/all-MiniLM-L6-v2`, English-only. Measured on five Chinese
+sentences:
+
+| pair | all-MiniLM-L6-v2 | bge-small-zh-v1.5 |
+|---|---|---|
+| same topic (女性配角 / 男角色) | 0.629 | **0.509** |
+| unrelated (女性配角 / 散热) | ~0.65 | **0.234** |
+| overall spread | 0.18 | **0.27** |
+
+With the English model an unrelated pair outscored a related one. A semantic route in that
+state adds noise to RRF fusion rather than signal, and nothing announces it — results simply
+look plausible and rank badly.
+
+`bge-small-zh-v1.5` puts the right pair first and the wrong pair last. It is 512-dimensional
+rather than 384; no dimension is hardcoded, but a store built with the old model must be
+rebuilt via `repair_embeddings`.
+
+### The pattern, now seen five times
+
+D7 (ASR fell back to an English model), D25 (OCR fell back to an English model), D26
+(single-character LIKE manufactured hits), D27 fault 1 (no mirror, so the feature silently
+never ran), D27 fault 2 (validated the wrong path). **Every one of them reported success.**
+
+The common shape is not "a bug" but "a component that declines to participate and does not
+say so". The countermeasure that has actually worked is narrow and mechanical: make the
+component prove it ran, with a number, on real data.
+
 ## D26 — A single character in a LIKE scan manufactures hits, not noise
 
 The query router dropped single CJK characters so that a query like `字符串` would search
