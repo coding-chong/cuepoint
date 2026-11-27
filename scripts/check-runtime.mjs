@@ -82,6 +82,36 @@ const checks = [
     why: 'Without .gguf dispatch the native engine is bypassed and an English model is used for Chinese.',
     test: (s) => s.includes('runFunAsr'),
   },
+  {
+    id: 'vector-cutoff-present',
+    file: 'pipeline/embed.js',
+    why: 'A bare KNN returns neighbours for any question, so 红烧肉怎么炖才软烂 looked like an answer.',
+    test: (s) => /MAX_VECTOR_DISTANCE\s*=\s*[\d.]+/.test(s) && /_distance\s*<=/.test(s),
+  },
+  {
+    id: 'embeddings-asserted-unit-norm',
+    file: 'pipeline/embed.js',
+    why: 'The squared-L2 cutoff equals 2-2cos only on unit vectors; transformers.js normalizes, not this code.',
+    test: (s) => /checkNormalized/.test(s) && /normalize:\s*true/.test(s),
+  },
+  {
+    id: 'function-words-listed',
+    file: 'query-route.js',
+    why: 'Document frequency cannot find these: 角色 appears in 56/143 segments, 怎么 in 12.',
+    test: (s) => s.includes('FUNCTION_WORDS') && s.includes('isFunctionWord'),
+  },
+  {
+    id: 'router-returns-required-terms',
+    file: 'query-route.js',
+    why: 'Without a required set the search cannot tell a topic word from a filler word.',
+    test: (s) => /required,/.test(s),
+  },
+  {
+    id: 'search-enforces-content-gate',
+    file: 'tools/search-videos.js',
+    why: 'Matching only 怎么 put 红烧肉怎么炖才软烂 at rank 1; RRF reads position, not score.',
+    test: (s) => s.includes('gateOnContent') && s.includes('requireClause'),
+  },
 ];
 
 let failed = 0;
