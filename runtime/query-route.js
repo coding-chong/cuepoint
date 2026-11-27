@@ -20,6 +20,35 @@ const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' });
 export const TRIGRAM_MIN = 3;
 
 /**
+ * Function words that carry no topic on their own.
+ *
+ * A search for 红烧肉怎么炖才软烂 against this store returned three segments, all of them
+ * via 怎么 alone: 不知道怎么办, 再怎么给这个女角色设计, 你怎么办. Reciprocal-rank fusion
+ * only reads position, not score, so a single function-word match entered the result list
+ * at rank 1 and looked exactly like a real answer.
+ *
+ * Document frequency cannot separate these from content words and must not be used: in
+ * the real recording 角色 appears in 56 of 143 segments (0.39) and 塑造 in 16 (0.11),
+ * both above 怎么 at 12 (0.08). Filtering by rarity would throw away the two words the
+ * video is actually about and keep the empty one.
+ *
+ * This list is intentionally small and contains only words that cannot name a topic.
+ * Size is not the signal — being unable to be the subject of a question is.
+ */
+const FUNCTION_WORDS = new Set([
+    '怎么', '怎样', '如何', '什么', '为何', '为什么',
+    '可以', '应该', '需要', '可能',
+    '这个', '那个', '这些', '那些', '这样', '那样', '这种', '那种',
+    '就是', '还是', '但是', '可是', '因为', '所以', '如果', '虽然', '然后', '而且',
+    '我们', '你们', '他们', '自己', '时候', '一个', '没有', '已经', '还有', '一些',
+]);
+
+/** True when a routed term names nothing on its own. */
+export function isFunctionWord(term) {
+    return FUNCTION_WORDS.has(term);
+}
+
+/**
  * Route a query.
  *
  * Returns normalized whole-query strings, not raw ones: both the index and the
@@ -72,9 +101,19 @@ export function routeQuery(query) {
     if (whole.length === 2)
         effective = [whole];
 
+    // Which terms must be present for a row to count as a real match at all.
+    // When the query has any content term, a row matching only function words is not a
+    // hit — it is the video saying 怎么 in an unrelated sentence. When the query is
+    // entirely function words, they are all the user typed, so they all count.
+    const content = effective.filter((t) => t.length > 1 && !isFunctionWord(t));
+    const required = content.length > 0
+        ? content
+        : effective.filter((t) => t.length > 1);
+
     return {
         whole,
         terms: effective,
+        required,
         trigram: effective.filter((t) => t.length >= TRIGRAM_MIN),
         like: effective.filter((t) => t.length < TRIGRAM_MIN),
     };
