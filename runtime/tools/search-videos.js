@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { toToolError } from '../errors.js';
 import { escapeLike, normalizeWithMap } from '../normalize.js';
-import { buildFtsMatch, routeQuery } from '../query-route.js';
+import { buildFtsMatch, isFunctionWord, routeQuery } from '../query-route.js';
 import { rrfFuse } from '../utils/rrf.js';
 import { formatMs } from '../utils/time.js';
 import { textResult } from './shared.js';
@@ -108,10 +108,23 @@ export function handler(deps) {
             const speech = [];
             const screen = [];
             const seen = new Set();
+            // The same gate the LIKE query applies in SQL, enforced here instead so it also
+            // covers the FTS path, which orders by rank and cannot express it in WHERE.
+            // A row that only matches function words is the video saying 怎么 in an
+            // unrelated sentence, not an answer to the question.
+            const contentTerms = route.required.filter((t) => t.length > 1 && !isFunctionWord(t));
+            const gateOnContent = (row) => {
+                if (contentTerms.length === 0)
+                    return true;
+                const body = row.body ?? '';
+                return contentTerms.some((t) => body.includes(t));
+            };
             const collect = (target, rows) => {
                 for (const row of rows) {
                     const key = `${target === speech ? 'seg' : 'frame'}-${row.ref_id}`;
                     if (seen.has(key))
+                        continue;
+                    if (!gateOnContent(row))
                         continue;
                     seen.add(key);
                     target.push({ ...row, key });
@@ -148,11 +161,25 @@ export function handler(deps) {
                 params.limit = RECALL;
                 if (args.video_id)
                     params.vid = args.video_id;
+                // Matching only a function word is not a match. Without this, 红烧肉怎么炖才
+                // 软烂 returns segments that happen to contain 怎么, at rank 1, and RRF cannot
+                // tell the difference between that and a real hit because it reads position
+                // only. Both paths get the same gate so the two lists stay comparable.
+                const requiredTerms = route.required.filter((t) => likeTerms.includes(t));
+                let requireClause = '';
+                if (requiredTerms.length > 0 && requiredTerms.length < likeTerms.length) {
+                    const reqConds = [];
+                    requiredTerms.forEach((t) => {
+                        const idx = likeTerms.indexOf(t);
+                        reqConds.push(`text_norm LIKE @p${idx} ESCAPE '\\'`);
+                    });
+                    requireClause = `AND (${reqConds.join(' OR ')})`;
+                }
                 const speechLike = `
         SELECT s.id AS ref_id, s.video_id, v.title, s.start_ms AS ts_ms, s.text AS body
         FROM segments s
         JOIN videos v ON v.id = s.video_id
-        WHERE (${conds.join(' OR ')})
+        WHERE (${conds.join(' OR ')}) ${requireClause}
         ${args.video_id ? 'AND s.video_id = @vid' : ''}
         ORDER BY (${score}) DESC, length(s.text) ASC
         LIMIT @limit`;
@@ -161,7 +188,7 @@ export function handler(deps) {
         FROM ocr_blocks b
         JOIN frames f ON f.id = b.frame_id
         JOIN videos v ON v.id = f.video_id
-        WHERE (${conds.join(' OR ')})
+        WHERE (${conds.join(' OR ')}) ${requireClause}
         ${args.video_id ? 'AND f.video_id = @vid' : ''}
         ORDER BY (${score}) DESC, length(b.text) ASC
         LIMIT @limit`;
