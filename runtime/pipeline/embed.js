@@ -331,13 +331,38 @@ const loadExtractor = createEmbeddingModelLoader();
 export async function warmEmbeddings(config) {
     await loadExtractor(config);
 }
+// Representative unit length: 1 / sqrt(512) ~= 0.0442 per component, so a normalized vector
+// sits near that scale while an unnormalized one does not.
+const NORM_TOLERANCE = 1e-3;
+
+function checkNormalized(vec, index) {
+    let sumSq = 0;
+    for (let i = 0; i < vec.length; i++)
+        sumSq += vec[i] * vec[i];
+    const norm = Math.sqrt(sumSq);
+    if (Math.abs(norm - 1) > NORM_TOLERANCE) {
+        throw new VcmError('EMBED_FAILED', `Embedding ${index} is not unit length (|v| = ${norm.toFixed(6)}); ` +
+            'the squared-L2 cutoff of 1.0 is only equal to 2 - 2cos on normalized vectors, so the ' +
+            'similarity gate would silently misjudge every result. Check the model output and ' +
+            'restore normalize: true before trusting search results.');
+    }
+}
+
 export async function embedTexts(texts, config) {
     const pipe = await loadExtractor(config);
     const out = [];
     for (let i = 0; i < texts.length; i += BATCH_SIZE) {
         const batch = texts.slice(i, i + BATCH_SIZE);
         const tensor = await pipe(batch, { pooling: 'mean', normalize: true });
-        out.push(...tensor.tolist());
+        const vectors = tensor.tolist();
+        // MAX_VECTOR_DISTANCE is a squared-L2 bound that only means cosine distance on unit
+        // vectors. transformers.js is doing the normalizing, not this code, so the property
+        // is asserted rather than assumed: a future model swap or a changed option would
+        // otherwise move the cutoff silently and return confident wrong answers.
+        if (config.embedRequireUnitNorm !== false) {
+            vectors.forEach(checkNormalized);
+        }
+        out.push(...vectors);
     }
     return out;
 }
