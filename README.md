@@ -44,6 +44,20 @@ ASR and indexing run locally on CPU; visual reasoning runs on a cloud VLM and re
 
 See [docs/windows-toolchain.md](docs/windows-toolchain.md) for why those exact versions are pinned and how to fetch them behind a slow link.
 
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| `runtime/` | The vcm 0.8.0 runtime, ejected from npm so this project owns it. `git log` on this
+directory shows two commits: the pristine upstream build, then the same tree with the patches |
+| `test/` | Tests, importing `runtime/` directly rather than a copy of it |
+| `scripts/` | Toolchain fetch, verification, and `check-runtime.mjs` |
+| `docs/` | ADRs and platform notes |
+
+Why `runtime/` is owned rather than depended on: two silent failures in the embedding path
+(an unreachable model host, and an integrity check validating a path nothing wrote) were only
+diagnosable by reading code that a diff against an unread `node_modules` tree could not show.
+
 ## Documentation
 
 | File | Contents |
@@ -51,7 +65,8 @@ See [docs/windows-toolchain.md](docs/windows-toolchain.md) for why those exact v
 | [docs/decisions.md](docs/decisions.md) | ADRs: why transcript-first, why a two-line patch whitelist, model choices |
 | [docs/windows-toolchain.md](docs/windows-toolchain.md) | ffmpeg version pin, measured download speeds, npm postinstall trap |
 | [docs/install-windows.md](docs/install-windows.md) | install traps hit on Windows 11 |
-| [patches/README.md](patches/README.md) | the two permitted source patches |
+| [runtime/README.md](runtime/README.md) | the ejected vcm 0.8.0 runtime this project now owns |
+| [patches/README.md](patches/README.md) | per-patch evidence: the measurement that showed upstream was broken |
 
 ## License
 

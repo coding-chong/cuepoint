@@ -1,0 +1,119 @@
+#!/usr/bin/env node
+/**
+ * Static sanity check of runtime/ — the ejected vcm sources this project owns.
+ *
+ * Before ejecting, correctness was tracked by an install script that pasted patches into a
+ * global node_modules tree and then verified 15 string markers were present. That arrangement
+ * could not see a file being reverted, could not survive a reinstall (@smallthinkingmachines
+ * upgrades overwrote patches), and said nothing about whether the markers were still correct —
+ * only that the strings existed.
+ *
+ * Now the patched code IS the source, so the markers would be a tautology. What still deserves
+ * checking is the handful of invariants that were each discovered by a silent failure and that
+ * nothing else would catch:
+ *
+ *   - a model path/name that must not drift back to the English default (D27)
+ *   - vendor imports that must resolve after the dist/ level was dropped
+ *   - OCR staying off by default (D25)
+ *   - the segment duration cap staying in place (D15)
+ *   - query routing keeping its single-character guard (D26)
+ */
+import { readFileSync, existsSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const RT = join(ROOT, 'runtime');
+
+const read = (rel) => readFileSync(join(RT, rel), 'utf8');
+
+const checks = [
+  {
+    id: 'embed-model-is-chinese',
+    file: 'config.js',
+    why: 'An English embedding model ranked an unrelated Chinese pair above a related one (D27).',
+    test: (s) => /DEFAULT_EMBED_MODEL\s*=\s*'Xenova\/bge-small-zh/.test(s),
+  },
+  {
+    id: 'embed-uses-reachable-mirror',
+    file: 'pipeline/embed.js',
+    why: 'huggingface.co is unreachable here; without a mirror the model never downloads (D27).',
+    test: (s) => s.includes('hf-mirror.com'),
+  },
+  {
+    id: 'artifact-path-honours-main-revision',
+    file: 'pipeline/embed.js',
+    why: 'transformers.js omits the revision directory for main; appending it validated a path nothing wrote (D27).',
+    test: (s) => /revision === 'main'/.test(s),
+  },
+  {
+    id: 'vendor-import-resolves',
+    files: ['pipeline/embed.js', 'pipeline/whisper.js'],
+    why: 'Dropping the dist/ level moved ../../vendor one directory too high, and the failure is caught silently.',
+    test: (s) => s.includes("'../vendor/transformers.node.min.mjs'") && existsSync(join(RT, 'vendor/transformers.node.min.mjs')),
+  },
+  {
+    id: 'ocr-off-by-default',
+    file: 'config.js',
+    why: 'English OCR on Chinese frames produced 126 blocks of noise (D25).',
+    test: (s) => /ocrEnabled:\s*env\.VCM_OCR === 'on'/.test(s),
+  },
+  {
+    id: 'segment-duration-cap',
+    file: 'pipeline/vtt.js',
+    why: 'A character cap alone left 42 of 135 segments over 12 s, some at the full 30 s VAD maximum (D24).',
+    test: (s) => /maxDurationMs/.test(s),
+  },
+  {
+    id: 'single-char-guard',
+    file: 'query-route.js',
+    why: 'Single characters in LIKE manufacture hits rather than noise: 4/5 reported recall was really 1/4 (D26).',
+    test: (s) => /else if \(whole\.length > 1\)/.test(s),
+  },
+  {
+    id: 'fts-uses-trigram-over-normalised-text',
+    file: 'db.js',
+    why: 'unicode61 treats a run of CJK as one token, so 字符串 and 变量 found nothing in each other.',
+    test: (s) => /tokenize='trigram'/.test(s) && s.includes('text_norm'),
+  },
+  {
+    id: 'funasr-dispatch-present',
+    file: 'pipeline/whisper.js',
+    why: 'Without .gguf dispatch the native engine is bypassed and an English model is used for Chinese.',
+    test: (s) => s.includes('runFunAsr'),
+  },
+];
+
+let failed = 0;
+for (const c of checks) {
+  const files = c.files ?? [c.file];
+  let ok = true;
+  let detail = '';
+  for (const f of files) {
+    let src;
+    try {
+      src = read(f);
+    } catch {
+      ok = false;
+      detail = `missing file ${f}`;
+      break;
+    }
+    if (!c.test(src)) {
+      ok = false;
+      detail = `assertion failed in ${f}`;
+    }
+  }
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${c.id}`);
+  if (!ok) {
+    console.log(`       ${detail}`);
+    console.log(`       why it matters: ${c.why}`);
+    failed++;
+  }
+}
+
+console.log('');
+if (failed > 0) {
+  console.log(`${failed} of ${checks.length} runtime invariants are broken.`);
+  process.exit(1);
+}
+console.log(`All ${checks.length} runtime invariants hold.`);

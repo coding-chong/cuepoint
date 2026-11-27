@@ -5,8 +5,8 @@ const Database = (await import(
   'file:///' + process.env.APPDATA.replace(/\\/g, '/') +
   '/npm/node_modules/@smallthinkingmachines/video-context-mcp/node_modules/better-sqlite3/lib/index.js'
 )).default;
-import { escapeLike } from '../src/normalize.mjs';
-import { routeQuery } from '../src/query-route.mjs';
+import { escapeLike } from '../runtime/normalize.js';
+import { routeQuery } from '../runtime/query-route.js';
 
 /**
  * A short Chinese query has no trigram path: every term is under three

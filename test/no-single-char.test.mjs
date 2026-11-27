@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { routeQuery } from '../src/query-route.mjs';
+import { routeQuery } from '../runtime/query-route.js';
 
 /**
  * Single characters must never become search terms.
