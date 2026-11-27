@@ -677,6 +677,53 @@ Whisper and FunASR both saturate SIMD. One job at a time in the ingest queue.
 
 **The discipline that replaces the whitelist.** Keep every change inside one interface: `transcribe()` keeps its return shape (`segments[{start,end,text}]`), only its internals and `manifest.js`'s tool definitions change. Swapping SenseVoice for Paraformer or Fun-ASR-Nano later then stays confined to one file and cannot leak into ingest or retrieval.
 
+## D26 — A single character in a LIKE scan manufactures hits, not noise
+
+The query router dropped single CJK characters so that a query like `字符串` would search
+`字符` rather than `字`, `符`, `串`, each of which matches most of any Chinese transcript.
+
+The guard was `if (effective.length > 1)`. `Intl.Segmenter` splits `露琪亚` into
+`露` + `琪` + `亚` — three single characters — so there was no longer term for the guard to
+prefer, and the fragments passed straight through to `LIKE '%露%' OR '%琪%' OR '%亚%'`.
+
+### Why the failure was invisible for a whole round
+
+`%露%` matches 露出, 透露, 露面. `%亚%` matches 亚洲, 亚军. Those are noise, and noise is
+visible as a bad result set. The dangerous case is different: **a single character can match
+a segment that contains the character somewhere else entirely.**
+
+Searching `厌男厌女` 'found' the segment that actually said `艳男艳女`. The segment also
+contained `我也确实挺厌你们这种智商水平的男男女女`. `LIKE '%厌%'` matched a real character in a
+real sentence — just not the one being looked for.
+
+Measured two ways on the real recording:
+
+| Method | Result |
+|---|---|
+| `hits.length > 0` | **4 / 5 queries 'recall' the phrase** |
+| the expected segment is actually returned | **1 / 4** |
+
+The 4/5 was reported as a success and nearly became a feature claim. The only genuine hit is
+`灰原哀` → `灰原爱`, and it works because `灰原` is a real two-character word present in the
+stored text — not because of fuzzy matching.
+
+### The fix
+
+Single characters are never fragments of a longer query. A query that really is one
+character still searches that character, because that is what was asked for.
+
+### The measurement lesson, which outlives the bug
+
+`hits.length > 0` cannot distinguish "found the thing" from "found something". Every
+retrieval assertion from now on names the expected segment and its timestamp:
+
+```js
+{ query: '露琪亚', expect_start_ms: 680000 }   // PASS only if that segment is returned
+```
+
+This is the same shape as the five bad acceptance criteria in D23 and D25's silent OCR
+fallback: **the check ran, reported success, and proved nothing.**
+
 ## D25 — OCR is off by default, because frames are for looking at
 
 The pipeline ran tesseract.js over every keyframe to build a keyword index of on-screen
