@@ -1089,3 +1089,92 @@ All eleven MCP tools, the `yt-dlp` download path and assorted dead branches came
 them blind during a move would trade a known large surface for an unknown smaller one. The
 inventory is a follow-up task, and it comes before adding features, not after.
 
+## D30 — A nearest neighbour is not an answer
+
+`searchVectors` was a bare KNN: `table.search(queryVector).limit(limit)` and nothing else. Ask
+this 30-minute anime-critique video how long to braise pork and it returned a passage, phrased
+as confidently as any real hit. A wrong answer that looks like a right one is worse than no
+answer, because the caller has no way to tell them apart.
+
+### The cutoff came from measurement, and the measurement had a flaw
+
+Separation was measured on 143 real segments with five genuine paraphrases and six unrelated
+queries. Relevant bottomed out at cosine 0.559, irrelevant topped out at 0.454 — a clean 0.106
+gap, so the cut went at 1.0 squared-L2 (the reported `_distance` was confirmed to be `2 - 2cos`
+by computing it, not by reading documentation).
+
+Then the flaw: the relevant queries were all long questions (作者会不会因为怕被骂而改变写法,
+0.792) while the irrelevant ones were short noun phrases (红烧肉, 0.447). Sentence length and
+relevance were confounded, so the gap partly measured form rather than topic.
+
+Re-testing with the confound removed inverts the picture:
+
+| | lowest | highest |
+|---|---|---|
+| relevant, short (双标, 通病, 少年漫) | 0.492 | 0.671 |
+| irrelevant, long sentences | 0.426 | **0.520** (Python 异步怎么避免阻塞) |
+
+`通病` at 0.492 scores below an unrelated sentence about Python. A 0.5 cut would drop two real
+queries and keep the wrong one. The separation was never as clean as the first experiment said.
+
+The cutoff stays at 1.0 anyway, for a reason that is not statistical: it is deliberately
+conservative, preferring to lose a weak relevant hit over inventing an irrelevant one, and it
+is documented as an empirical compromise on this store rather than a general law. What changed
+is the confidence attached to the number.
+
+### Why a relative threshold does not replace it
+
+Scaling against top-1 (`>= 0.85 * top1`) cannot reject anything: `nonenglishwordzzz` scores 0.454
+and is therefore 100% of its own maximum. Requiring a gap between top-1 and top-k fails in both
+directions — a lucky homophone gives an irrelevant query a large gap, while a genuine topic
+spanning fifteen consecutive segments gives a real query none.
+
+## D31 — A function word is not a topic
+
+The vector cutoff did not close the hole, because the hole was not in the vector route. 红烧肉怎么
+炖才软烂 returned three segments and all three matched on 怎么 alone. Fusion is reciprocal rank:
+`1 / (60 + rank)`, position only, no scores. One filler-word hit took rank 1 and, after fusion,
+was indistinguishable from a real answer.
+
+### Document frequency cannot draw this line
+
+The obvious fix — drop common terms — fails on this data, and the numbers are the argument:
+
+| term | df / 143 | |
+|---|---|---|
+| 角色 (content) | 56 | 0.39 |
+| 这个 (function) | 54 | 0.38 |
+| 塑造 (content) | 16 | 0.11 |
+| 怎么 (function) | 12 | 0.08 |
+
+Filtering by rarity would discard 角色 and 塑造 — the two words the video is about — and keep
+怎么. Frequency measures how often a word is said, not whether it can name a subject.
+
+So the list is explicit and small, and the rule is functional rather than statistical: a term
+is a function word when it cannot be the subject of a question. The gate then says a row
+matching only function words is not a match. Enforced in two places because the paths differ —
+the LIKE query expresses it in SQL, FTS orders by rank and cannot, so the shared collector
+applies it to rows. Both lists are gated identically so fusion compares like with like.
+
+| query | before | after |
+|---|---|---|
+| 红烧肉怎么炖才软烂 | 3 hits | 0 |
+| 股票市盈率怎么算 | 3 hits | 0 |
+| nonenglishwordzzz | 3 hits | 0 |
+| 这个作者有没有双标 | 3 hits | 3 |
+| 角色塑造 | 3 hits | 3 |
+
+## D32 — The probe recordings were noise, not test fixtures
+
+Three short recordings used to verify frame extraction and OCR had stayed in the store. They
+were the reason `Python 异步怎么避免阻塞` kept returning three hits after the function-word gate,
+and those hits were legitimate: two probes genuinely contain `python的常见报错`.
+
+That is the useful part. The filter was behaving correctly and the data was wrong. A guard that
+is working can still be blamed for a problem it did not cause, and the fix is to remove the
+noise rather than to tighten the guard until the noise fits.
+
+Deleted via `delete_video`, which clears vectors as well as rows. Verified afterwards: 0 orphan
+segments, 0 orphan frames, 143 vectors before and after. Frame extraction and OCR remain covered
+by the notes in D-adjacent records and by the tests, which do not depend on stored probes.
+
