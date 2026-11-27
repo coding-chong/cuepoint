@@ -21,6 +21,13 @@ const TABLE = 'chunks';
 const TRANSFORMERS_RUNTIME = '../vendor/transformers.node.min.mjs';
 const BATCH_SIZE = 16;
 const MAX_DOC_CHARS = 1000;
+// Squared-L2 cutoff for a semantic hit, i.e. 2 - 2cos on normalized vectors.
+// Measured on the real 30-minute recording: genuine paraphrases reach 0.559 cosine at
+// worst (distance 0.882), and queries about unrelated subjects reach 0.454 at best
+// (distance 1.092). 1.0 sits in the gap. This is a conservative cut on one video's
+// data, chosen so an unrelated question returns nothing instead of a plausible-looking
+// passage; widen it if real use shows relevant hits being dropped.
+const MAX_VECTOR_DISTANCE = 1.0;
 const MIN_SCREEN_CHARS = 20;
 export const DEFAULT_EMBED_ARTIFACT = {
     model: DEFAULT_EMBED_MODEL,
@@ -407,7 +414,19 @@ export async function searchVectors(queryVector, limit, config, videoId) {
         q = q.where(`video_id = '${videoId}'`);
     }
     const rows = (await q.toArray());
-    return rows.map((r) => ({
+    // A plain KNN always returns nearest neighbours, so a question the video never
+    // addresses still yields confident-looking passages. Measured on the real recording:
+    // genuine paraphrases of what the video discusses bottom out at cosine 0.559, while
+    // queries about cooking, Python or quantum computing top out at 0.454. The distance
+    // returned here is squared L2 (verified: _distance equals 2 - 2cos for normalized
+    // vectors), so those bands become 0.882 and 1.092, and the cut sits between them.
+    //
+    // An empty result is the honest answer to an unrelated question, and the caller already
+    // treats 'no semantic hits' as a normal case rather than an error.
+    const maxDistance = MAX_VECTOR_DISTANCE;
+    return rows
+        .filter((r) => typeof r._distance !== 'number' || r._distance <= maxDistance)
+        .map((r) => ({
         id: r.id,
         video_id: r.video_id,
         kind: r.kind,

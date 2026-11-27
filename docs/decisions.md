@@ -183,6 +183,15 @@ With that flag the prompt persists across windows, which is what P3 needs to sta
 
 Building from source to get Vulkan on the Arc B390 remains a separate project, not a build flag to flip.
 
+## D10 — Name is contested; do not publish to npm yet
+
+**Chosen.** Keep the working name `cuepoint` locally while the collision is unresolved.
+
+**Why.** `caomaocao/cuepoint` (GitHub, 4★) describes itself as "Turn any video into a self-contained, replayable slide deck or notes — a portable agent skill. Every frame & quote deep-links back to the most relevant moment in the source", tagged `agent-skill asr ffmpeg transcription video-to-slides yt-dlp`. Same problem, same stack. `stuchain/CuePoint` (DJ library cleanup, 18★) is a secondary collision.
+
+Availability as of 2026-11-25: npm `cuepoint` free, `cueframe` **taken**, `peekframe` free, `skimframe` free.
+
+The GitHub repo `coding-chong/cuepoint` is already public. If the name changes, the remote changes with it — so decide before either earns links.
 ## D11 — SenseVoice as challenger, and its timestamp weakness
 
 **Chosen.** Benchmark `ggml-small-q8_0` against SenseVoiceSmall before committing to Whisper.
@@ -201,6 +210,238 @@ Integration cost is real: vcm spawns `whisper-cli` with a fixed argv and reads a
 
 **Verified 2026-11-26.** The prebuilt does exist. `modelscope/FunASR` publishes a `runtime-llamacpp-*` release line; `runtime-llamacpp-v0.2.6` ships `funasr-llamacpp-windows-x64.zip` (5.0 MB), `-avx2.zip` (5.2 MB) and `-vulkan.zip` (15.5 MB), plus CUDA variants. Extracted, it contains `llama-funasr-{cli,paraformer,sensevoice,vad,encoder,embd}.exe`. The earlier scan missed it because it paged only the first 30 of 90 releases. **The Vulkan build is notable: whisper.cpp ships no Windows Vulkan prebuilt, so this is the only path to using the Arc B390 iGPU at all.**
 
+## D12 — Normalize text before matching, everywhere
+
+**Chosen.** Strip whitespace and lowercase on both sides of every anchor comparison, and apply the same normalization in the retrieval layer.
+
+**Why.** Medium transcribes `NameError` as `Name Error` — two words, one space. Every letter is right. Exact substring matching scores that as a miss and reports 3/5 where the true score is 4/5. The measurement error was mine, but the underlying issue is real: a user searching `NameError` against that transcript gets nothing.
+
+**Consequence.** The T4 retrieval acceptance test cannot be "does the query string appear"; it has to be "does the query match after normalization". Any later BM25 or embedding layer needs the same treatment, and the normalization must be applied when *indexing*, not only when querying, or the two sides will not line up.
+
+## D13 — Switch the ASR engine to FunASR; **Paraformer**, not SenseVoice
+
+> **Revised 2026-11-26.** This ADR first chose SenseVoice on the strength of one episode. A second,
+> code-heavy sample reversed the choice. The original reasoning is kept below because the reason it
+> was wrong is instructive.
+
+**Chosen.** FunASR `llama-funasr-paraformer` with `paraformer-q8.gguf` + `fsmn-vad.gguf`, from
+`modelscope/FunASR` release `runtime-llamacpp-v0.2.6` (Windows x64 AVX2). No Python at runtime.
+
+**Why Paraformer over SenseVoice — consistency, not accuracy.**
+
+On a TypeScript course (Bilibili `av371304916`, episodes p04/p05/p11), `TypeScript` is spoken 15 times:
+
+| engine | variants | correct |
+|---|---|---|
+| SenseVoice | `tscript`(8) `typepescript`(4) `typescript`(2) `tpescript`(1) | **2/15** |
+| **Paraformer** | `typescript`(14) `hellotypescript`(1) | **15/15** |
+
+(`hellotypescript` is "hello typescript" run together — not a misspelling.)
+
+SenseVoice spells the same word four ways. A search for `typescript` finds 2 of 15 mentions; a search
+for any one misspelling finds at most 8. Paraformer needs one search. In episode p05 the gap is total:
+SenseVoice never once produces `typescript`, Paraformer produces it both times it is said. On a transcript-first design the
+index quality is the product, so variance is a correctness bug.
+
+Speed is a tie (p04 7.6s vs 7.4s, p05 18.8s vs 18.0s, p11 13.7s vs 13.3s — both ~27x realtime).
+
+An earlier revision claimed Paraformer covered 7/10 expected TypeScript terms against SenseVoice's
+6/10. **That test was invalid**: `enum`, `interface` and `boolean` appear in neither engine's output
+because the episodes never discuss them. Chinese-word recall on this corpus is identical at 6/7 for
+both. The only measured difference that holds is `TypeScript` consistency.
+
+**Why the first choice was wrong.** The NameError episode only exercised four common English terms and
+four Chinese words. SenseVoice won that sample on Chinese spelling (`字符串`, `报错`) — errors a
+correction table fixes cheaply (D14). It lost on English identifiers — errors no correction table can
+fix without enumerating every library name in existence. **Identifiers are the unrepairable class, so
+they decide the choice.**
+
+**A shared failure, not a differentiator.** `JS` comes out as `gs` **identically** in both engines
+(25 `gs` forms, 3 `js` forms each). The speaker says it with a hard G. Fix with a `gs`->`js` entry —
+allowed under D14 since `gs` is not a Chinese word.
+
+**What this costs.** R8's whitelist is dead as written: P1-P4 all edit `whisper.js`, which assumes
+whisper-cli is the engine. See D16 for how that is resolved.
+
+**What it does not fix.** Neither FunASR model has its own timestamps — `--srt` without `--vad` emits
+one cue for the whole file, measured for both. Cue granularity stays bound to `fsmn-vad`; see D15 for
+why that is acceptable.
+
+### Original reasoning (kept for the record, no longer operative)
+
+**Former choice.** FunASR `llama-funasr-sensevoice` with `sensevoice-small-q8.gguf` + `fsmn-vad.gguf`, from `modelscope/FunASR` release `runtime-llamacpp-v0.2.6` (Windows x64 AVX2).
+
+**Why.** Measured on real human speech (`docs/asr-engine-comparison.md`), 160.8 s of a Chinese tutorial that names `NameError` explicitly:
+
+| engine | anchors | wall | realtime |
+|---|---|---|---|
+| whisper small-q8 | 2/7 | 14.6 s | 11x |
+| whisper medium-q5_0 | 5/7 | 53.8 s | 3x |
+| **sensevoice-small-q8** | **7/7** | **4.7 s** | **34x** |
+| **paraformer-q8** | **7/7** | **4.3 s** | **37x** |
+
+Both FunASR models fix the two Chinese-word errors (`字符串`, `报错`) that **neither** Whisper size recovers, at 11x medium's speed. Whisper small is not viable for Chinese at all — it reads `Python` as `拍摄`, which no downstream cleverness repairs.
+
+**Paraformer detail.** It is the only engine that emits `nameerror` as a single token, so it matches the canonical form without normalization. A real, if small, advantage over SenseVoice.
+
+**What this costs.** R8's whitelist is dead as written: P1-P4 all edit `whisper.js`, which assumes whisper-cli is the engine. Options are a shim binary named `whisper-cli.exe`, a real patch to `whisper.js` (needs re-review), or running both engines and aligning. This needs a decision before implementation, not during.
+
+**What it does not fix.** Neither FunASR model has its own timestamps — `--srt` without `--vad` emits one cue for the whole file, measured for both. Cue granularity stays bound to `fsmn-vad`, and `--vad-maxseg` trades longer cues for mid-word cuts.
+
+## D14 — Chinese-text correction: only for non-words
+
+**Chosen.** A static correction table is allowed only for renderings that are not legal Chinese words.
+
+| Allowed | Forbidden |
+|---|---|
+| `字符穿` / `字服穿` -> `字符串` | `处` -> `True` |
+| `抱错` / `暴错` -> `报错` | `因` -> `in` |
+| `辨量` -> `变量` | `一夫` -> `if` |
+| `gs代码` / `gs文件` -> `js代码` / `js文件` | `数` -> `number` |
+
+**Why.** `处理`, `到处`, `用处` are high-frequency Chinese words. A rule that rewrites `处` to `True` corrupts every transcript that mentions 处理, and breaks Chinese search at the same time. `字符穿` and `辨量` are not words in any variety of Chinese, so the false-positive rate is near zero.
+
+**Consequence for cross-language homophones.** `name arrow` -> `NameError` cannot be solved by hand-enumeration — there are thousands of library and exception names. The better lever is context: the video title, the description, and the first keyframe with visible text already contain `Python`, `NameError`, `True`. Extracting 3-8 such terms per video beats any static table.
+
+## D15 — Do not chase timestamp precision; align to scene changes
+
+**Chosen.** Accept VAD-segment granularity (P50 2.8 s, max 8-15 s). Do not re-segment audio to shrink cues. When a search hits character `k` in a segment, interpolate `t_est` by character ratio, then snap to the nearest **stable scene-change frame**.
+
+**Why — two verified studies.**
+
+**Lee & Levin (2024)**, *Journal of Experimental Psychology: General* 153(6), 1449-1463, "Evidence for an event-integration window". Experiment 1 used narrated **screen-capture instructional videos** — exactly this project's content — and displaced the audio by 0, 1, 3 and 7 seconds. Findings: 1 s offsets produced no measurable effect and were undetectable; 3 s produced none of the measured effects and were "barely detectable"; only 7 s reliably increased segmentation uncertainty and perceived workload. **Humans tolerate up to ~3 s of audio-visual misalignment without noticing.**
+
+**Han, Xie & Zisserman (2022)**, CVPR, "Temporal Alignment Networks for Long-term Video" (arXiv:2204.02968). Their HTM-Align annotation set — 80 instructional videos, 49K sentences manually checked, 13K manually aligned — found only ~30% of narrated sentences are visually grounded at all, and only ~15% are both alignable *and* correctly aligned to their ASR timestamps. The paper names three noise sources: unrelated chatter, alignment offset, and narration order differing from action order.
+
+**Consequence.** Pushing speech timestamps from +/-1.5 s (interpolation) to +/-0.1 s (word-level) buys nothing, because the audio *itself* leads or lags the screen by more than that. What determines whether a fetched frame shows the right thing is scene-change stability, not speech-boundary accuracy. This also retires the argument for switching engines on timestamp grounds — and the argument against Paraformer on the same grounds.
+
+**Caveat.** Neither study measured Chinese programming videos. The direction is well supported; the exact magnitude is not. Measure `dt = t_screen_stable - t_speech` on 15 sampled moments in the local Bilibili series before quoting a number anywhere.
+
+## D16 — Retire the patch whitelist; own the ASR boundary
+
+**Chosen.** Replace `whisper.js`'s ASR implementation directly (option B) rather than shimming a fake `whisper-cli.exe` (A) or running two engines in parallel (C).
+
+**Why A (shim) is wrong.** A binary named `whisper-cli.exe` that silently discards `-m ggml-*.bin`, ignores `-l zh`, and forges a VTT is a lie in the filesystem. When `doctor` complains or a model path breaks, whoever debugs it sees "whisper" on the name and FunASR in the process — the worst kind of diagnostic. And the whitelist is not worth protecting: D2 already knows `ingest.js:544-558` (full-frame Tesseract) and `manifest.js` (the 8.1.2 pin) both need edits. Once the project owns its own name and its own repo, "minimal patching of upstream" is ceremony, not discipline.
+
+**Why C (two engines) is wrong.** The measurements already rule it out: both FunASR engines score 7/7 in 4.3-4.7 s, while Whisper small scores 2/7 in 14.6 s and medium 5/7 in 53.8 s. Using the slower, less accurate engine to provide timestamps for the faster, more accurate one is negative-value complexity.
+
+**Why B is right.** Replacing `runWhisperCli` with `runFunAsr` is less code than a parameter-translating impostor, and it lets `--vad-maxseg` and model choice become first-class config instead of smuggled flags. `doctor` can then check the real binary and `fsmn-vad.gguf` instead of validating a decoy.
+
+**The discipline that replaces the whitelist.** Keep every change inside one interface: `transcribe()` keeps its return shape (`segments[{start,end,text}]`), only its internals and `manifest.js`'s tool definitions change. Swapping SenseVoice for Paraformer or Fun-ASR-Nano later then stays confined to one file and cannot leak into ingest or retrieval.
+
+## D17 — Adapter contract for replacing whisper-cli with FunASR
+
+> **Rewritten 2026-11-26 after reading the vcm source.** The first version of this ADR was copied from an
+> external review without verification and contained two errors: it described the timeout as an
+> inactivity watchdog (it is a fixed 4-hour wall clock) and said FunASR writes SRT to stdout (vcm reads
+> a **file**, and the adapter must produce that file). Both are corrected below against the real code.
+
+### The interface vcm actually requires
+
+```js
+// pipeline/whisper.js:320, the only caller
+export async function transcribeToVtt(mediaPath, workDir, config, onProgress, durationS) {
+    const useNative = config.asrBackend === 'native' ||
+        (config.asrBackend === 'auto' &&
+            (Boolean(config.binaryOverrides.whisper) ||
+                Boolean(config.whisperModel) ||
+                (await nativeWhisperAvailable(config.whisperBin))));
+    if (!useNative)
+        return transcribeTransformers(mediaPath, config, onProgress, durationS);
+    const modelPath = await ensureWhisperModel(config, onProgress);
+    const wavPath = join(workDir, 'audio16k.wav');
+    await toWav16k(mediaPath, wavPath, config);
+    const outBase = join(workDir, 'whisper-out');
+    await runWhisperCli(modelPath, wavPath, outBase, config, onProgress);
+    try { return readFileSync(`${outBase}.vtt`, 'utf-8'); }
+    catch { throw new VcmError('ASR_FAILED', 'whisper-cli finished but produced no VTT output.'); }
+}
+```
+
+**So the contract is: write `<outBase>.vtt`.** stdout is irrelevant to correctness — it is only scanned
+for progress. An adapter that prints beautiful SRT to stdout and writes no file fails outright.
+
+### 1. Silent total data loss if SRT is passed through
+
+`pipeline/vtt.js:6` requires a **period** before milliseconds:
+
+```js
+const TIMING_RE = /^(\d{1,2}:)?(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(\d{1,2}:)?(\d{2}):(\d{2})\.(\d{3})/;
+```
+
+Measured, not assumed — feeding two well-formed SRT cues to `parseVtt`:
+
+```
+SRT fed directly   -> parseVtt returns []   (0 cues, no exception thrown)
+SRT with , -> .    -> parseVtt returns 2 cues
+```
+
+A comma fails the regex, the line is skipped, and the function returns an **empty array without
+throwing**. Ingest completes, the database fills with zero segments, and `get_transcript` returns
+nothing — with no error anywhere. This is the single most dangerous failure in the whole adapter.
+**The adapter must write VTT (`WEBVTT` header + periods), never SRT.**
+
+### 2. `useNative` does not require the adapter to exist
+
+`Boolean(config.binaryOverrides.whisper)` is true as soon as `VCM_WHISPER_BIN` is set. So setting that
+variable makes `useNative === true` **before any code is written**, and `runWhisperCli` then spawns the
+FunASR binary with whisper's argv and crashes loudly.
+
+**This settles the ordering question.** The sequencing gate is real but needs no shim: set
+`VCM_WHISPER_BIN` to the FunASR binary, run `doctor`, and confirm `fallbacks.asr.model` is no longer
+`Xenova/whisper-base.en` — that proves the native path is selected. The crash on `ingest_video` is the
+adapter work, not a validation failure. There is no chicken-and-egg.
+
+### 3. Do not forward whisper's argv
+
+`llama-funasr-paraformer` accepts only `-m -a --vad --vad-maxseg --srt --ids`. The current call site
+passes `-ovtt -of -pp -np -l auto`; every one of those is invalid for it.
+
+### 4. Progress: keep the regex, add nothing
+
+`parseWhisperProgress` matches `/progress\s*=\s*(\d+)%/` on **stdout and stderr** and tolerates zero
+matches. FunASR prints no percentages, so progress simply stays at its last value. **Safe as-is — no
+adapter work needed.** (An earlier draft claimed the timeout would fire because no progress arrives;
+that was wrong. See next point.)
+
+### 5. The timeout is a fixed 4-hour wall clock
+
+```js
+const WHISPER_TIMEOUT_MS = 4 * 60 * 60_000;
+```
+
+Not an inactivity watchdog. It kills at 4 h regardless of output. At Paraformer's measured ~27x
+realtime, a 3-hour video finishes in ~7 minutes and a 4-hour limit is unreachable in practice. **No
+change required.**
+
+### 6. Buffer the output file, not stdout
+
+Since output is a file read with `readFileSync(url, 'utf-8')`, the 64 KB pipe-boundary truncation risk
+is gone. What remains is that the adapter must **flush and close** the file before exiting, or
+`readFileSync` throws `ASR_FAILED`.
+
+### 7. Paths and formats still need care
+
+- Force the work directory to ASCII. A Chinese path can `fopen` as the ANSI code page in a C++ binary and yield ENOENT.
+- `toWav16k` already runs ffmpeg before the binary is called, so the 16 kHz mono contract is satisfied upstream — do not duplicate it, and do not break it.
+- Split blocks on `/\r?\n\r?\n/` if parsing anything yourself; Windows emits CRLF.
+
+### 8. Serialize ASR jobs
+
+Whisper and FunASR both saturate SIMD. One job at a time in the ingest queue.
+
+### Verified against source, not assumed
+
+| claim | source | status |
+|---|---|---|
+| output is a file `<outBase>.vtt` | `whisper.js:334` | verified |
+| VTT regex needs a period | `vtt.js:6` | verified |
+| SRT fails silently to `[]` | executed test | verified |
+| `useNative` true from one env var | `whisper.js:321-325` | verified |
+| timeout is fixed 4 h | `whisper.js:25` | verified |
+| progress tolerates no matches | `whisper.js:36-39`, `:142-151` | verified |
+| frame sampling is scene-change, not 1 fps | `frames.js:123-141` | verified |
+
 ## D18 — Tag low-confidence segments; there is no confidence API
 
 **Fact.** `llama-funasr-paraformer` exposes no token or segment confidence. Its output path is argmax over logits; `--ids` prints vocabulary integer IDs, not probabilities or CIF alphas. Without editing the C++ there is no signal to read.
@@ -217,6 +458,187 @@ Integration cost is real: vcm spawns `whisper-cli` with a fixed argv and reads a
 **How retrieval uses the tags.** Matching stays exact (normalized) everywhere; only tagged segments get a fuzzy fallback — for identifiers of length >= 5, allow edit distance <= 2 or substring containment, so `ellotypescript` still matches `typescript`. Frame selection also grabs one extra stable frame around tagged segments, since that is where the on-screen text is most likely to disambiguate what was said.
 
 **Why tag rather than repair.** A wrong automatic rewrite cannot be detected downstream; a tag can. The agent seeing `suspectAscii` knows to prefer the frame over the transcript.
+
+## D19 — The frame budget was misread; scene detection already exists
+
+**Correction.** D2 and several plan revisions described vcm as "1 fps uniform sampling with 500 frames of
+Tesseract". Reading `pipeline/frames.js:123-141` shows that is wrong on both counts.
+
+```js
+const first = await extractPass(videoPath, stagingDir, `${scale},showinfo`, 'zero', 1, config);
+let scene = await extractPass(videoPath, stagingDir,
+    `select='gt(scene,${config.sceneThreshold})',${scale},showinfo`, 'scene', config.maxFrames * 3, config);
+if (scene.length === 0) {   // static video: fixed slide, screen recording with no cuts
+    const interval = durationS > 0 ? Math.max(1, Math.min(60, Math.floor(durationS / 2))) : 60;
+    scene = await extractPass(videoPath, stagingDir, `fps=1/${interval},${scale},showinfo`, 'iv', ...);
+}
+```
+
+**Frames are ffmpeg scene-change detections**, deduplicated by a minimum gap. The `fps=1/N` branch is a
+**fallback for static video only**, and `N` grows with duration, so a 1-hour static video yields ~120
+frames, not 3600.
+
+Defaults (`config.js:63-66`): `VCM_SCENE_THRESHOLD=0.3`, `VCM_MIN_FRAME_GAP_S=10`, `VCM_MAX_FRAMES=500`,
+`VCM_MAX_VIDEO_HEIGHT=720`. The `500` is a **cap on scene changes**, not a sample count.
+
+**Consequence — this changes the priority order.** An earlier plan put "change OCR from every frame to
+scene-change frames only" as task #3. **That task is void: the code already does it.** The real problem
+is that `ingest.js:544-558` runs Tesseract on every kept frame, and every kept frame is already a scene
+change. The cost is the OCR pass, not the sampling.
+
+**What is actually missing.** `peek_frame` uses `nearestFrame`, which is `ORDER BY ABS(ts_ms - ?) LIMIT 1`
+(`tools/shared.js:38-46`) — **the nearest scene-change frame, with no tolerance guard on the query
+itself**. It does emit a warning past `NEAR_TOLERANCE_MS`, but it still returns the far frame. So in a
+static stretch where nothing on screen changes for 60 s, `peek_frame(t)` returns a frame up to 60 s away,
+and it will be the *right* picture only because nothing changed — which is fine, but it means "landed a
+correct timestamp" in T8 must be judged against the **frame** content, not the timestamp distance.
+
+**Revised task list for the frame layer.**
+
+1. Patch `ocr.js` language `eng` -> `chi_sim+eng` (unchanged, and still needed — this is orthogonal to the engine swap).
+2. Decide whether the OCR pass is needed at all, or whether `classifyFrame` + on-demand OCR at `peek_frame` time is enough. Measure before deciding.
+3. Nothing else. Scene detection, the minimum-gap cap, the ≤1280 JPEG storage, and the opening-frame pass are all already correct.
+
+## D20 — Self-audit findings that the ADR log itself had to absorb
+
+Four cross-cutting errors found while auditing the plan, each of which would have produced a specific
+wrong code change. Recorded together because they share one cause: **describing vcm from memory instead
+of from its source.**
+
+### 1. The whisper.cpp pin is dead, and stale references outlive their ADR
+
+D3 says "pass `zh`, not `-l auto`". D9 says "use v1.9.x for `--carry-initial-prompt`". **Both are moot:**
+`-l` and `--prompt` were whisper-cli flags, and the engine is now Paraformer, which accepts neither.
+
+D3 and D9 are marked superseded rather than deleted, because the reasoning about *why* explicit language
+matters still applies to any engine that has a language setting. But nothing in the code should implement
+them. This is the general hazard: **an ADR that stops being operative looks identical to one that is.**
+
+### 2. Paraformer's English is not whisper's English
+
+D3, D4 and D9 all reason about Whisper's language detection and English-term spelling. Measured, that
+entire line of reasoning does not transfer:
+
+| spoken | whisper small-q8 | Paraformer q8 |
+|---|---|---|
+| `TypeScript` | (not tested) | `typescript` 15/15 |
+| `Python` | `拍摄` | `Python` |
+| `NameError` | `name arrow` | `nameerror` |
+| `字符串` | `字服穿` | `字符串` |
+
+Paraformer emits identifiers as single lowercase tokens and has no language-detection failure mode at
+all — it is not a Whisper-family model. Every ADR written before 2026-11-26 assumes whisper semantics in
+its *mechanism*, even where the *conclusion* happens to survive.
+
+### 3. `--help` cannot be used as the probe
+
+`nativeWhisperAvailable` (`whisper.js:171-180`) decides native availability by running `binary --help` and
+treating a non-throwing exit as "usable":
+
+```js
+probe = execFileAsync(binary, ['--help'], { timeout: 10_000, windowsHide: true })
+    .then(() => true).catch(() => false);
+```
+
+**A `--help` probe answers "is this binary installed", never "does it accept this argv".** It cannot detect
+an engine swap. That is why the argv mismatch only surfaces later, as a non-zero exit in
+`child.on('close')` with the message "whisper-cli exited with code N" — pointing at the binary, not at
+the flag.
+
+Consequence: any adapter that only satisfies `--help` will pass the gate and then fail on every job. The
+adapter must validate its own argv **before** spawning, and must produce the output file the caller
+reads (`whisper.js:334`), or `close` resolves cleanly and `readFileSync` throws `ASR_FAILED` — a failure
+that looks like a missing output rather than a wrong invocation.
+
+### 4. `ensureWhisperModel` is now wrong in a way that fails silently
+
+`whisper.js:51-57` returns `config.whisperModel` if the file exists, with **no validation that it is a
+Whisper model at all**:
+
+```js
+if (config.whisperModel) {
+    if (!existsSync(config.whisperModel)) throw new VcmError('ASR_FAILED', `...missing file...`);
+    return config.whisperModel;
+}
+```
+
+Pointing `VCM_WHISPER_MODEL` at `paraformer-q8.gguf` passes this check. The failure then arrives from
+Paraformer as an unreadable-format error, or — worse — does not arrive, and the job proceeds with nothing.
+Beyond that, when `VCM_WHISPER_MODEL` is unset it falls back to downloading `DEFAULT_MODEL`,
+**`ggml-base.en.bin`** (English-only). So the adapter must also refuse to run when the configured model
+is a `.gguf`, and must not inherit the auto-download path.
+
+### What this changes for the code
+
+1. Byte-compare the model path's extension; reject anything that is not the engine's own format, with a message naming the variable.
+2. Validate argv against a compiled-in whitelist before `spawn`, and fail with `BINARY_MISSING`/`ASR_FAILED` that names the *flag*, not the binary.
+3. Never rely on `--help` for anything beyond installation detection.
+4. Cross out D3, D9 and the whisper half of D4 as operative guidance; keep them as history.
+
+## D21 — FTS5 cannot find Chinese: the retrieval layer is broken today
+
+**Fact, measured.** Both FTS tables are created with `tokenize='porter unicode61'` (`db.js:76-80`, `:102-106`).
+`unicode61` treats a run of CJK characters as **one token**, so a transcript containing
+`出现nameerror的第一种情况可能是字符串变量` indexes as a single token. Nothing shorter matches.
+
+Executed against a real `fts5` table with the project's exact tokenizer:
+
+```
+query '出现nameerror的第一种情况可能是字符串变量'  -> 1 hit   (whole run)
+query '出现*'                                     -> 1 hit   (prefix)
+query '字符串'                                    -> 0 hits
+query '变量'                                      -> 0 hits
+query 'nameerror'                                 -> 0 hits
+query 'webpack'                                   -> 1 hit   (ASCII splits correctly)
+```
+
+**So:** English identifiers are searchable, Chinese is not. `search-videos` runs two FTS lists (speech and
+screen) plus an optional semantic list fused by RRF. Two of the three are dead for the primary use case,
+and T4 ("a Chinese question finds the right segment") would fail on the FTS half regardless of embedding
+quality.
+
+**`trigram` is the fix and it is a one-word change.** Same test with `tokenize='trigram'`:
+
+```
+query 'nameerror'      -> 1 hit
+query '字符串'          -> 1 hit
+query '出现nameerror'   -> 1 hit
+query '变量'            -> 0 hits   (shorter than 3 characters — trigram needs >= 3)
+```
+
+Trigram requires at least three characters, so two-character queries still miss. That is acceptable for
+identifiers and three-plus-character terms, and the semantic list covers the rest.
+
+**Why this was never noticed.** D1 through D20 all discuss ASR, frames, embedding models and normalisation
+without once testing retrieval against real Chinese text. The embedding choice (D5) was analysed in
+detail — `pooling: 'mean'` compatibility, token limits, dims — while the **keyword** half, which is where
+exact identifier matching actually happens, was assumed to work. That assumption was worth ten minutes of
+testing and cost several rounds of planning.
+
+**What changes.**
+
+1. Recreate both FTS tables with `tokenize='trigram'`, or use a CJK-aware tokenizer if one is available in the bundled SQLite.
+2. This needs a full reindex of existing videos (`INSERT INTO ..._fts(...) VALUES('rebuild')` already exists at `db.js:138-139`).
+3. T4 must be tested against **FTS alone** first, then with embeddings, or a working semantic layer will mask a broken keyword layer.
+4. Document that 2-character Chinese queries fall through to semantic search only.
+
+**Also verified in this pass, for the record.**
+
+| claim | source | result |
+|---|---|---|
+| `embedTexts` uses `pooling: 'mean', normalize: true` | `embed.js:307-316` | confirmed — D5's constraint is real |
+| E5 `query:`/`passage:` prefixes are added | `embed.js:196-203` | **not added** — confirmed as a known cost in D5 |
+| default embed model | `config.js:3` | `Xenova/all-MiniLM-L6-v2`, English-centric |
+| OCR native probe uses `--version` | `ocr.js:73-82` | same weakness as D20 §3 |
+| `classifyFrame` thresholds | `ocr.js:64-72` | `<20` talking_head, `<80` other, `>=3` code signals else slide |
+| single bad frame returns `[]` | `ocr.js:88-95` | swallows the error, frame becomes empty |
+| WASM OCR hardcodes `'eng'` | `ocr.js:108` | confirmed — P1 is needed **and only matters on the wasm path** |
+
+**One correction to the plan.** P1 (`createWorker('eng')` -> `chi_sim+eng`) only affects the **wasm**
+backend. The native path (`ocrNative`, `ocr.js:83-96`) shells out to `tesseract` and takes the language from
+the binary's own configuration, not from that string. Whether native or wasm is selected depends on
+`ocrBackend` and on whether `tesseract` is on PATH (`ocr.js:160-170`). Patching `createWorker` while running
+native OCR would have changed nothing, silently.
 
 ## D22 — Retrieval plan, after the plan itself was falsified
 
@@ -356,326 +778,253 @@ Across D20, D22 and D23 the review produced roughly one real finding per round a
 three confident wrong ones. The workflow that works is: **take every claim as a hypothesis,
 test it in ten lines, and only the tested conclusion enters an ADR.** Nothing else has held up.
 
-## D21 — FTS5 cannot find Chinese: the retrieval layer is broken today
+## D24 — The real transcript granularity is 45 seconds, ten times D15's assumption
 
-**Fact, measured.** Both FTS tables are created with `tokenize='porter unicode61'` (`db.js:76-80`, `:102-106`).
-`unicode61` treats a run of CJK characters as **one token**, so a transcript containing
-`出现nameerror的第一种情况可能是字符串变量` indexes as a single token. Nothing shorter matches.
+D15 was built on "VAD segments P50 2.8 s, max 8–15 s", and concluded that timestamp
+precision could be left coarse because a 1-second error is imperceptible. The first
+30-minute real recording measured **P50 41.5 s, max 50.2 s**.
 
-Executed against a real `fts5` table with the project's exact tokenizer:
+That is not a small drift. It is the wrong order of magnitude, and it was invisible on
+every clip tested before, because those clips were 160 seconds long and produced two or
+three segments.
 
+### Where the 45 seconds came from
+
+Two mechanisms, and the obvious suspect was the wrong one.
+
+**The VAD was innocent.** `--vad-maxseg 30000` looked like the cause. Sweeping it on a
+120-second excerpt: 30000 gave P50 4.2 s, 5000 gave 5.0 s, 3000 gave 3.0 s. The raw cues
+were already fine.
+
+**`mergeCues` was the cause.** `ingest.js:231` calls `mergeCues(parseVtt(vtt))` with no
+options, so `maxChars` fell back to 300 — and **300 characters of Chinese speech is about
+45 seconds**. Measured on the full recording:
+
+| maxChars | segments | P50 | max | anchor hits |
+|---|---|---|---|---|
+| 300 (old) | 40 | **45.0 s** | 50.0 s | 20 |
+| 120 | 108 | 16.5 s | 21.9 s | 22 |
+| **80 (new)** | **173** | **10.0 s** | 15.0 s | **25** |
+| 50 | 318 | 5.0 s | 10.0 s | 28 |
+
+### Why this is not a tuning preference
+
+At 300 characters a topic mentioned three times in half an hour collapses into one
+segment with one timestamp. The caller learns *that* it was mentioned, never *where* it
+was mentioned, and the second and third occurrences are unreachable. At 80 characters the
+same eight queries hit 25 times instead of 20, and the extra hits are exactly those
+repeated mentions.
+
+This matters more for this project than for a normal search box, because the segment is
+the retrieval unit **and** the thing `peek_frame` is aimed at. A 45-second segment answers
+"what was said" while destroying "where to look".
+
+### What stayed unchanged
+
+`--vad-maxseg` stays at 30000. Since `mergeCues` re-splits anyway, VAD granularity does not
+reach the output — measured identical segment shapes at 3 s and at 30 s of maxseg — so a
+generous value costs nothing and avoids cutting mid-phrase.
+
+### The lesson that already applied once
+
+This is the same shape as D22: **the assumption was tested on a sample too short to
+falsify it.** 160-second clips produce two segments, and two segments cannot show you a
+distribution. The first 30-minute recording found it immediately.
+
+## D25 — OCR is off by default, because frames are for looking at
+
+The pipeline ran tesseract.js over every keyframe to build a keyword index of on-screen
+text. On the first real Chinese video that produced **126 OCR blocks of pure noise** —
+`7)`, `(=`, `RAE` — while costing minutes of ingest time and reporting no error.
+
+### The mechanism
+
+`ocr.js` called `createWorker('eng')`. Changing it to `chi_sim+eng` was necessary but not
+sufficient: tesseract.js downloads language data on first use, and the cache held only
+`eng.traineddata`. **When `chi_sim` is unavailable the worker falls back to English and says
+nothing** — the same silent-degradation shape as D7's ASR fallback, in a second place.
+
+### Why the feature was redundant
+
+`peek_frame` already returns the frame itself:
+
+```js
+content.push(imageContent(readFileSync(frame.path).toString('base64')));  // peek-frame.js:77
 ```
-query '出现nameerror的第一种情况可能是字符串变量'  -> 1 hit   (whole run)
-query '出现*'                                     -> 1 hit   (prefix)
-query '字符串'                                    -> 0 hits
-query '变量'                                      -> 0 hits
-query 'nameerror'                                 -> 0 hits
-query 'webpack'                                   -> 1 hit   (ASCII splits correctly)
-```
 
-**So:** English identifiers are searchable, Chinese is not. `search-videos` runs two FTS lists (speech and
-screen) plus an optional semantic list fused by RRF. Two of the three are dead for the primary use case,
-and T4 ("a Chinese question finds the right segment") would fail on the FTS half regardless of embedding
-quality.
+The vision model reads that image directly. OCR existed only to make screen text
+*keyword-searchable* — a real feature, but a much narrower one than "let the model see the
+screen". Paying minutes per ingest to serve the narrower one, badly, is a bad trade.
 
-**`trigram` is the fix and it is a one-word change.** Same test with `tokenize='trigram'`:
+`classifyFrame` also depended on OCR to label frames `code` / `slide` / `talking_head`. On
+a frame showing two large lines of text it returned `talking_head`, so the label was not
+carrying its weight either.
 
-```
-query 'nameerror'      -> 1 hit
-query '字符串'          -> 1 hit
-query '出现nameerror'   -> 1 hit
-query '变量'            -> 0 hits   (shorter than 3 characters — trigram needs >= 3)
-```
+### The change
 
-Trigram requires at least three characters, so two-character queries still miss. That is acceptable for
-identifiers and three-plus-character terms, and the semantic list covers the rest.
+Keyframes and OCR are now separate concerns:
 
-**Why this was never noticed.** D1 through D20 all discuss ASR, frames, embedding models and normalisation
-without once testing retrieval against real Chinese text. The embedding choice (D5) was analysed in
-detail — `pooling: 'mean'` compatibility, token limits, dims — while the **keyword** half, which is where
-exact identifier matching actually happens, was assumed to work. That assumption was worth ten minutes of
-testing and cost several rounds of planning.
-
-**What changes.**
-
-1. Recreate both FTS tables with `tokenize='trigram'`, or use a CJK-aware tokenizer if one is available in the bundled SQLite.
-2. This needs a full reindex of existing videos (`INSERT INTO ..._fts(...) VALUES('rebuild')` already exists at `db.js:138-139`).
-3. T4 must be tested against **FTS alone** first, then with embeddings, or a working semantic layer will mask a broken keyword layer.
-4. Document that 2-character Chinese queries fall through to semantic search only.
-
-**Also verified in this pass, for the record.**
-
-| claim | source | result |
+| Output | Controlled by | Default |
 |---|---|---|
-| `embedTexts` uses `pooling: 'mean', normalize: true` | `embed.js:307-316` | confirmed — D5's constraint is real |
-| E5 `query:`/`passage:` prefixes are added | `embed.js:196-203` | **not added** — confirmed as a known cost in D5 |
-| default embed model | `config.js:3` | `Xenova/all-MiniLM-L6-v2`, English-centric |
-| OCR native probe uses `--version` | `ocr.js:73-82` | same weakness as D20 §3 |
-| `classifyFrame` thresholds | `ocr.js:64-72` | `<20` talking_head, `<80` other, `>=3` code signals else slide |
-| single bad frame returns `[]` | `ocr.js:88-95` | swallows the error, frame becomes empty |
-| WASM OCR hardcodes `'eng'` | `ocr.js:108` | confirmed — P1 is needed **and only matters on the wasm path** |
+| keyframes for `peek_frame` | `visual` | **on** — this is the core of the product |
+| on-screen-text index | `VCM_OCR` | **off** |
 
-**One correction to the plan.** P1 (`createWorker('eng')` -> `chi_sim+eng`) only affects the **wasm**
-backend. The native path (`ocrNative`, `ocr.js:83-96`) shells out to `tesseract` and takes the language from
-the binary's own configuration, not from that string. Whether native or wasm is selected depends on
-`ocrBackend` and on whether `tesseract` is on PATH (`ocr.js:160-170`). Patching `createWorker` while running
-native OCR would have changed nothing, silently.
+A failing OCR pass no longer discards the frames around it; it logs once and continues
+with an empty block list, because the frames are what the tool depends on.
 
-## D20 — Self-audit findings that the ADR log itself had to absorb
+Measured on a forced re-ingest: `frames: 2 | ocr blocks: 0`.
 
-Four cross-cutting errors found while auditing the plan, each of which would have produced a specific
-wrong code change. Recorded together because they share one cause: **describing vcm from memory instead
-of from its source.**
+### What "off" does not mean
 
-### 1. The whisper.cpp pin is dead, and stale references outlive their ADR
+It does not mean OCR is worthless. If screen-text search is genuinely needed, the answer is
+not the current tesseract.js path — it is **PP-OCRv6**, the current generation of
+PaddleOCR (PPLCNetV4 backbone, tiny/small/medium, 50 languages from one model; medium
+reports +5.1 % recognition accuracy and 2.37x GPU speed over PP-OCRv5_server at 34.5 M
+parameters). PaddleOCR also ships an official MCP server and an Intel Arc guide, which
+matters on this machine.
 
-D3 says "pass `zh`, not `-l auto`". D9 says "use v1.9.x for `--carry-initial-prompt`". **Both are moot:**
-`-l` and `--prompt` were whisper-cli flags, and the engine is now Paraformer, which accepts neither.
+Not adopted now: it is a Python-sidecar sized dependency, and R8's no-Python rule exists
+for good reasons. Recorded so the next person does not reach for tesseract.js again.
 
-D3 and D9 are marked superseded rather than deleted, because the reasoning about *why* explicit language
-matters still applies to any engine that has a language setting. But nothing in the code should implement
-them. This is the general hazard: **an ADR that stops being operative looks identical to one that is.**
+## D26 — A single character in a LIKE scan manufactures hits, not noise
 
-### 2. Paraformer's English is not whisper's English
+The query router dropped single CJK characters so that a query like `字符串` would search
+`字符` rather than `字`, `符`, `串`, each of which matches most of any Chinese transcript.
 
-D3, D4 and D9 all reason about Whisper's language detection and English-term spelling. Measured, that
-entire line of reasoning does not transfer:
+The guard was `if (effective.length > 1)`. `Intl.Segmenter` splits `露琪亚` into
+`露` + `琪` + `亚` — three single characters — so there was no longer term for the guard to
+prefer, and the fragments passed straight through to `LIKE '%露%' OR '%琪%' OR '%亚%'`.
 
-| spoken | whisper small-q8 | Paraformer q8 |
-|---|---|---|
-| `TypeScript` | (not tested) | `typescript` 15/15 |
-| `Python` | `拍摄` | `Python` |
-| `NameError` | `name arrow` | `nameerror` |
-| `字符串` | `字服穿` | `字符串` |
+### Why the failure was invisible for a whole round
 
-Paraformer emits identifiers as single lowercase tokens and has no language-detection failure mode at
-all — it is not a Whisper-family model. Every ADR written before 2026-11-26 assumes whisper semantics in
-its *mechanism*, even where the *conclusion* happens to survive.
+`%露%` matches 露出, 透露, 露面. `%亚%` matches 亚洲, 亚军. Those are noise, and noise is
+visible as a bad result set. The dangerous case is different: **a single character can match
+a segment that contains the character somewhere else entirely.**
 
-### 3. `--help` cannot be used as the probe
+Searching `厌男厌女` 'found' the segment that actually said `艳男艳女`. The segment also
+contained `我也确实挺厌你们这种智商水平的男男女女`. `LIKE '%厌%'` matched a real character in a
+real sentence — just not the one being looked for.
 
-`nativeWhisperAvailable` (`whisper.js:171-180`) decides native availability by running `binary --help` and
-treating a non-throwing exit as "usable":
+Measured two ways on the real recording:
 
-```js
-probe = execFileAsync(binary, ['--help'], { timeout: 10_000, windowsHide: true })
-    .then(() => true).catch(() => false);
-```
-
-**A `--help` probe answers "is this binary installed", never "does it accept this argv".** It cannot detect
-an engine swap. That is why the argv mismatch only surfaces later, as a non-zero exit in
-`child.on('close')` with the message "whisper-cli exited with code N" — pointing at the binary, not at
-the flag.
-
-Consequence: any adapter that only satisfies `--help` will pass the gate and then fail on every job. The
-adapter must validate its own argv **before** spawning, and must produce the output file the caller
-reads (`whisper.js:334`), or `close` resolves cleanly and `readFileSync` throws `ASR_FAILED` — a failure
-that looks like a missing output rather than a wrong invocation.
-
-### 4. `ensureWhisperModel` is now wrong in a way that fails silently
-
-`whisper.js:51-57` returns `config.whisperModel` if the file exists, with **no validation that it is a
-Whisper model at all**:
-
-```js
-if (config.whisperModel) {
-    if (!existsSync(config.whisperModel)) throw new VcmError('ASR_FAILED', `...missing file...`);
-    return config.whisperModel;
-}
-```
-
-Pointing `VCM_WHISPER_MODEL` at `paraformer-q8.gguf` passes this check. The failure then arrives from
-Paraformer as an unreadable-format error, or — worse — does not arrive, and the job proceeds with nothing.
-Beyond that, when `VCM_WHISPER_MODEL` is unset it falls back to downloading `DEFAULT_MODEL`,
-**`ggml-base.en.bin`** (English-only). So the adapter must also refuse to run when the configured model
-is a `.gguf`, and must not inherit the auto-download path.
-
-### What this changes for the code
-
-1. Byte-compare the model path's extension; reject anything that is not the engine's own format, with a message naming the variable.
-2. Validate argv against a compiled-in whitelist before `spawn`, and fail with `BINARY_MISSING`/`ASR_FAILED` that names the *flag*, not the binary.
-3. Never rely on `--help` for anything beyond installation detection.
-4. Cross out D3, D9 and the whisper half of D4 as operative guidance; keep them as history.
-
-## D19 — The frame budget was misread; scene detection already exists
-
-**Correction.** D2 and several plan revisions described vcm as "1 fps uniform sampling with 500 frames of
-Tesseract". Reading `pipeline/frames.js:123-141` shows that is wrong on both counts.
-
-```js
-const first = await extractPass(videoPath, stagingDir, `${scale},showinfo`, 'zero', 1, config);
-let scene = await extractPass(videoPath, stagingDir,
-    `select='gt(scene,${config.sceneThreshold})',${scale},showinfo`, 'scene', config.maxFrames * 3, config);
-if (scene.length === 0) {   // static video: fixed slide, screen recording with no cuts
-    const interval = durationS > 0 ? Math.max(1, Math.min(60, Math.floor(durationS / 2))) : 60;
-    scene = await extractPass(videoPath, stagingDir, `fps=1/${interval},${scale},showinfo`, 'iv', ...);
-}
-```
-
-**Frames are ffmpeg scene-change detections**, deduplicated by a minimum gap. The `fps=1/N` branch is a
-**fallback for static video only**, and `N` grows with duration, so a 1-hour static video yields ~120
-frames, not 3600.
-
-Defaults (`config.js:63-66`): `VCM_SCENE_THRESHOLD=0.3`, `VCM_MIN_FRAME_GAP_S=10`, `VCM_MAX_FRAMES=500`,
-`VCM_MAX_VIDEO_HEIGHT=720`. The `500` is a **cap on scene changes**, not a sample count.
-
-**Consequence — this changes the priority order.** An earlier plan put "change OCR from every frame to
-scene-change frames only" as task #3. **That task is void: the code already does it.** The real problem
-is that `ingest.js:544-558` runs Tesseract on every kept frame, and every kept frame is already a scene
-change. The cost is the OCR pass, not the sampling.
-
-**What is actually missing.** `peek_frame` uses `nearestFrame`, which is `ORDER BY ABS(ts_ms - ?) LIMIT 1`
-(`tools/shared.js:38-46`) — **the nearest scene-change frame, with no tolerance guard on the query
-itself**. It does emit a warning past `NEAR_TOLERANCE_MS`, but it still returns the far frame. So in a
-static stretch where nothing on screen changes for 60 s, `peek_frame(t)` returns a frame up to 60 s away,
-and it will be the *right* picture only because nothing changed — which is fine, but it means "landed a
-correct timestamp" in T8 must be judged against the **frame** content, not the timestamp distance.
-
-**Revised task list for the frame layer.**
-
-1. Patch `ocr.js` language `eng` -> `chi_sim+eng` (unchanged, and still needed — this is orthogonal to the engine swap).
-2. Decide whether the OCR pass is needed at all, or whether `classifyFrame` + on-demand OCR at `peek_frame` time is enough. Measure before deciding.
-3. Nothing else. Scene detection, the minimum-gap cap, the ≤1280 JPEG storage, and the opening-frame pass are all already correct.
-
-## D17 — Adapter contract for replacing whisper-cli with FunASR
-
-> **Rewritten 2026-11-26 after reading the vcm source.** The first version of this ADR was copied from an
-> external review without verification and contained two errors: it described the timeout as an
-> inactivity watchdog (it is a fixed 4-hour wall clock) and said FunASR writes SRT to stdout (vcm reads
-> a **file**, and the adapter must produce that file). Both are corrected below against the real code.
-
-### The interface vcm actually requires
-
-```js
-// pipeline/whisper.js:320, the only caller
-export async function transcribeToVtt(mediaPath, workDir, config, onProgress, durationS) {
-    const useNative = config.asrBackend === 'native' ||
-        (config.asrBackend === 'auto' &&
-            (Boolean(config.binaryOverrides.whisper) ||
-                Boolean(config.whisperModel) ||
-                (await nativeWhisperAvailable(config.whisperBin))));
-    if (!useNative)
-        return transcribeTransformers(mediaPath, config, onProgress, durationS);
-    const modelPath = await ensureWhisperModel(config, onProgress);
-    const wavPath = join(workDir, 'audio16k.wav');
-    await toWav16k(mediaPath, wavPath, config);
-    const outBase = join(workDir, 'whisper-out');
-    await runWhisperCli(modelPath, wavPath, outBase, config, onProgress);
-    try { return readFileSync(`${outBase}.vtt`, 'utf-8'); }
-    catch { throw new VcmError('ASR_FAILED', 'whisper-cli finished but produced no VTT output.'); }
-}
-```
-
-**So the contract is: write `<outBase>.vtt`.** stdout is irrelevant to correctness — it is only scanned
-for progress. An adapter that prints beautiful SRT to stdout and writes no file fails outright.
-
-### 1. Silent total data loss if SRT is passed through
-
-`pipeline/vtt.js:6` requires a **period** before milliseconds:
-
-```js
-const TIMING_RE = /^(\d{1,2}:)?(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(\d{1,2}:)?(\d{2}):(\d{2})\.(\d{3})/;
-```
-
-Measured, not assumed — feeding two well-formed SRT cues to `parseVtt`:
-
-```
-SRT fed directly   -> parseVtt returns []   (0 cues, no exception thrown)
-SRT with , -> .    -> parseVtt returns 2 cues
-```
-
-A comma fails the regex, the line is skipped, and the function returns an **empty array without
-throwing**. Ingest completes, the database fills with zero segments, and `get_transcript` returns
-nothing — with no error anywhere. This is the single most dangerous failure in the whole adapter.
-**The adapter must write VTT (`WEBVTT` header + periods), never SRT.**
-
-### 2. `useNative` does not require the adapter to exist
-
-`Boolean(config.binaryOverrides.whisper)` is true as soon as `VCM_WHISPER_BIN` is set. So setting that
-variable makes `useNative === true` **before any code is written**, and `runWhisperCli` then spawns the
-FunASR binary with whisper's argv and crashes loudly.
-
-**This settles the ordering question.** The sequencing gate is real but needs no shim: set
-`VCM_WHISPER_BIN` to the FunASR binary, run `doctor`, and confirm `fallbacks.asr.model` is no longer
-`Xenova/whisper-base.en` — that proves the native path is selected. The crash on `ingest_video` is the
-adapter work, not a validation failure. There is no chicken-and-egg.
-
-### 3. Do not forward whisper's argv
-
-`llama-funasr-paraformer` accepts only `-m -a --vad --vad-maxseg --srt --ids`. The current call site
-passes `-ovtt -of -pp -np -l auto`; every one of those is invalid for it.
-
-### 4. Progress: keep the regex, add nothing
-
-`parseWhisperProgress` matches `/progress\s*=\s*(\d+)%/` on **stdout and stderr** and tolerates zero
-matches. FunASR prints no percentages, so progress simply stays at its last value. **Safe as-is — no
-adapter work needed.** (An earlier draft claimed the timeout would fire because no progress arrives;
-that was wrong. See next point.)
-
-### 5. The timeout is a fixed 4-hour wall clock
-
-```js
-const WHISPER_TIMEOUT_MS = 4 * 60 * 60_000;
-```
-
-Not an inactivity watchdog. It kills at 4 h regardless of output. At Paraformer's measured ~27x
-realtime, a 3-hour video finishes in ~7 minutes and a 4-hour limit is unreachable in practice. **No
-change required.**
-
-### 6. Buffer the output file, not stdout
-
-Since output is a file read with `readFileSync(url, 'utf-8')`, the 64 KB pipe-boundary truncation risk
-is gone. What remains is that the adapter must **flush and close** the file before exiting, or
-`readFileSync` throws `ASR_FAILED`.
-
-### 7. Paths and formats still need care
-
-- Force the work directory to ASCII. A Chinese path can `fopen` as the ANSI code page in a C++ binary and yield ENOENT.
-- `toWav16k` already runs ffmpeg before the binary is called, so the 16 kHz mono contract is satisfied upstream — do not duplicate it, and do not break it.
-- Split blocks on `/\r?\n\r?\n/` if parsing anything yourself; Windows emits CRLF.
-
-### 8. Serialize ASR jobs
-
-Whisper and FunASR both saturate SIMD. One job at a time in the ingest queue.
-
-### Verified against source, not assumed
-
-| claim | source | status |
-|---|---|---|
-| output is a file `<outBase>.vtt` | `whisper.js:334` | verified |
-| VTT regex needs a period | `vtt.js:6` | verified |
-| SRT fails silently to `[]` | executed test | verified |
-| `useNative` true from one env var | `whisper.js:321-325` | verified |
-| timeout is fixed 4 h | `whisper.js:25` | verified |
-| progress tolerates no matches | `whisper.js:36-39`, `:142-151` | verified |
-| frame sampling is scene-change, not 1 fps | `frames.js:123-141` | verified |
-
-## D14 — Chinese-text correction: only for non-words
-
-**Chosen.** A static correction table is allowed only for renderings that are not legal Chinese words.
-
-| Allowed | Forbidden |
+| Method | Result |
 |---|---|
-| `字符穿` / `字服穿` -> `字符串` | `处` -> `True` |
-| `抱错` / `暴错` -> `报错` | `因` -> `in` |
-| `辨量` -> `变量` | `一夫` -> `if` |
-| `gs代码` / `gs文件` -> `js代码` / `js文件` | `数` -> `number` |
+| `hits.length > 0` | **4 / 5 queries 'recall' the phrase** |
+| the expected segment is actually returned | **1 / 4** |
 
-**Why.** `处理`, `到处`, `用处` are high-frequency Chinese words. A rule that rewrites `处` to `True` corrupts every transcript that mentions 处理, and breaks Chinese search at the same time. `字符穿` and `辨量` are not words in any variety of Chinese, so the false-positive rate is near zero.
+The 4/5 was reported as a success and nearly became a feature claim. The only genuine hit is
+`灰原哀` → `灰原爱`, and it works because `灰原` is a real two-character word present in the
+stored text — not because of fuzzy matching.
 
-**Consequence for cross-language homophones.** `name arrow` -> `NameError` cannot be solved by hand-enumeration — there are thousands of library and exception names. The better lever is context: the video title, the description, and the first keyframe with visible text already contain `Python`, `NameError`, `True`. Extracting 3-8 such terms per video beats any static table.
+### The fix
 
-## D16 — Retire the patch whitelist; own the ASR boundary
+Single characters are never fragments of a longer query. A query that really is one
+character still searches that character, because that is what was asked for.
 
-**Chosen.** Replace `whisper.js`'s ASR implementation directly (option B) rather than shimming a fake `whisper-cli.exe` (A) or running two engines in parallel (C).
+### The measurement lesson, which outlives the bug
 
-**Why A (shim) is wrong.** A binary named `whisper-cli.exe` that silently discards `-m ggml-*.bin`, ignores `-l zh`, and forges a VTT is a lie in the filesystem. When `doctor` complains or a model path breaks, whoever debugs it sees "whisper" on the name and FunASR in the process — the worst kind of diagnostic. And the whitelist is not worth protecting: D2 already knows `ingest.js:544-558` (full-frame Tesseract) and `manifest.js` (the 8.1.2 pin) both need edits. Once the project owns its own name and its own repo, "minimal patching of upstream" is ceremony, not discipline.
+`hits.length > 0` cannot distinguish "found the thing" from "found something". Every
+retrieval assertion from now on names the expected segment and its timestamp:
 
-**Why C (two engines) is wrong.** The measurements already rule it out: both FunASR engines score 7/7 in 4.3-4.7 s, while Whisper small scores 2/7 in 14.6 s and medium 5/7 in 53.8 s. Using the slower, less accurate engine to provide timestamps for the faster, more accurate one is negative-value complexity.
+```js
+{ query: '露琪亚', expect_start_ms: 680000 }   // PASS only if that segment is returned
+```
 
-**Why B is right.** Replacing `runWhisperCli` with `runFunAsr` is less code than a parameter-translating impostor, and it lets `--vad-maxseg` and model choice become first-class config instead of smuggled flags. `doctor` can then check the real binary and `fsmn-vad.gguf` instead of validating a decoy.
+This is the same shape as the five bad acceptance criteria in D23 and D25's silent OCR
+fallback: **the check ran, reported success, and proved nothing.**
 
-**The discipline that replaces the whitelist.** Keep every change inside one interface: `transcribe()` keeps its return shape (`segments[{start,end,text}]`), only its internals and `manifest.js`'s tool definitions change. Swapping SenseVoice for Paraformer or Fun-ASR-Nano later then stays confined to one file and cannot leak into ingest or retrieval.
+## D27 — The embedding route never ran, and the default model was English
+
+D25 established that OCR was off. D24 fixed segment granularity. Through all of it, the
+third retrieval route — dense vectors — had never executed once: `cache/transformers` did
+not exist, and every measurement so far ran on FTS + LIKE only.
+
+Two independent faults, both silent, both discovered only by trying to use it.
+
+### Fault 1: the download could never succeed
+
+`huggingface.co` is unreachable from this machine. `hf-mirror.com` serves the same files and
+answers in ~2 s. Nothing set `env.remoteHost`, so the first model load failed, the cache
+directory was never created, and because every other feature kept working there was nothing
+to notice.
+
+### Fault 2: the integrity check validated a path nothing wrote
+
+`defaultArtifactPath` built `transformers/<model>/<revision>/onnx/model_quantized.onnx`.
+transformers.js omits the revision directory when the revision is `main`, so the downloader
+wrote `transformers/<model>/onnx/...` and the check looked elsewhere. Every load then failed
+with *the downloaded embedding artifact failed integrity validation* — while the file on disk
+matched both the size and the sha256 recorded in the source exactly.
+
+A misleading error message is worse than no message: it sent me to re-download a file that
+was already byte-perfect.
+
+### The model itself was wrong for the job
+
+`DEFAULT_EMBED_MODEL` was `Xenova/all-MiniLM-L6-v2`, English-only. Measured on five Chinese
+sentences:
+
+| pair | all-MiniLM-L6-v2 | bge-small-zh-v1.5 |
+|---|---|---|
+| same topic (女性配角 / 男角色) | 0.629 | **0.509** |
+| unrelated (女性配角 / 散热) | ~0.65 | **0.234** |
+| overall spread | 0.18 | **0.27** |
+
+With the English model an unrelated pair outscored a related one. A semantic route in that
+state adds noise to RRF fusion rather than signal, and nothing announces it — results simply
+look plausible and rank badly.
+
+`bge-small-zh-v1.5` puts the right pair first and the wrong pair last. It is 512-dimensional
+rather than 384; no dimension is hardcoded, but a store built with the old model must be
+rebuilt via `repair_embeddings`.
+
+### The pattern, now seen five times
+
+D7 (ASR fell back to an English model), D25 (OCR fell back to an English model), D26
+(single-character LIKE manufactured hits), D27 fault 1 (no mirror, so the feature silently
+never ran), D27 fault 2 (validated the wrong path). **Every one of them reported success.**
+
+The common shape is not "a bug" but "a component that declines to participate and does not
+say so". The countermeasure that has actually worked is narrow and mechanical: make the
+component prove it ran, with a number, on real data.
+
+## D28 — Keep mean pooling; the recommended alternative measured worse on real data
+
+`bge-small-zh-v1.5` is trained for `cls` pooling and every guide says so, while
+`pipeline/embed.js` hardcodes `pooling: 'mean'`. Changing one word looked free, and on five
+synthetic sentences it looked like an improvement:
+
+| pooling | same-topic | unrelated | spread |
+|---|---|---|---|
+| mean | 0.509 | 0.273 | 0.275 |
+| cls | 0.535 | 0.242 | **0.326** |
+
+On the real 143-segment transcript, with a query whose answer is a specific passage —「这个作者
+有没有双标」, asking what standard an author judges their own writing by — the ordering reverses:
+
+| config | top-1 | top-2 | top-3 | where the best answer ranks |
+|---|---|---|---|---|
+| **mean (kept)** | 18:48 | **18:34** | 8:09 | **2nd** |
+| cls | 18:48 | 8:09 | 19:55 | **not in top 3** |
+| mixed: mean docs, cls query | 18:48 | 8:09 | 18:34 | 3rd |
+
+18:34 is *「…我这么写读者会不会骂我 别的角色的粉丝会不会骂这个角色，而不是我这么写符不符合角色和
+故事的逻辑」* — the passage that actually answers the question. `cls` pushes it out of the top
+three; `mean` ranks it second.
+
+A five-sentence spread is not evidence about retrieval. The synthetic set had one same-topic pair
+and one unrelated pair, so a metric computed on it mostly measures those two sentences. The real
+measurement has 143 candidates competing.
+
+### The mixed-pooling warning, tested rather than assumed
+
+Mixing spaces is a real hazard and top-1 survived it here (18:48 either way), but the margins
+collapse: an in-space same-topic pair scores 0.505 while a cross-space pair scores ~0.90
+regardless of relatedness. The ranking held by luck of the candidate pool, not by the geometry.
+
+**So the rule stands:** never mix. If the model or its pooling ever changes, the stored vectors
+must be rebuilt. What does not stand is switching to `cls` on the strength of the synthetic
+number.
 
 ## D29 — Own the runtime; a dependency you cannot read is a dependency you cannot debug
 
@@ -740,352 +1089,3 @@ All eleven MCP tools, the `yt-dlp` download path and assorted dead branches came
 them blind during a move would trade a known large surface for an unknown smaller one. The
 inventory is a follow-up task, and it comes before adding features, not after.
 
-## D28 — Keep mean pooling; the recommended alternative measured worse on real data
-
-`bge-small-zh-v1.5` is trained for `cls` pooling and every guide says so, while
-`pipeline/embed.js` hardcodes `pooling: 'mean'`. Changing one word looked free, and on five
-synthetic sentences it looked like an improvement:
-
-| pooling | same-topic | unrelated | spread |
-|---|---|---|---|
-| mean | 0.509 | 0.273 | 0.275 |
-| cls | 0.535 | 0.242 | **0.326** |
-
-On the real 143-segment transcript, with a query whose answer is a specific passage —「这个作者
-有没有双标」, asking what standard an author judges their own writing by — the ordering reverses:
-
-| config | top-1 | top-2 | top-3 | where the best answer ranks |
-|---|---|---|---|---|
-| **mean (kept)** | 18:48 | **18:34** | 8:09 | **2nd** |
-| cls | 18:48 | 8:09 | 19:55 | **not in top 3** |
-| mixed: mean docs, cls query | 18:48 | 8:09 | 18:34 | 3rd |
-
-18:34 is *「…我这么写读者会不会骂我 别的角色的粉丝会不会骂这个角色，而不是我这么写符不符合角色和
-故事的逻辑」* — the passage that actually answers the question. `cls` pushes it out of the top
-three; `mean` ranks it second.
-
-A five-sentence spread is not evidence about retrieval. The synthetic set had one same-topic pair
-and one unrelated pair, so a metric computed on it mostly measures those two sentences. The real
-measurement has 143 candidates competing.
-
-### The mixed-pooling warning, tested rather than assumed
-
-Mixing spaces is a real hazard and top-1 survived it here (18:48 either way), but the margins
-collapse: an in-space same-topic pair scores 0.505 while a cross-space pair scores ~0.90
-regardless of relatedness. The ranking held by luck of the candidate pool, not by the geometry.
-
-**So the rule stands:** never mix. If the model or its pooling ever changes, the stored vectors
-must be rebuilt. What does not stand is switching to `cls` on the strength of the synthetic
-number.
-
-## D27 — The embedding route never ran, and the default model was English
-
-D25 established that OCR was off. D24 fixed segment granularity. Through all of it, the
-third retrieval route — dense vectors — had never executed once: `cache/transformers` did
-not exist, and every measurement so far ran on FTS + LIKE only.
-
-Two independent faults, both silent, both discovered only by trying to use it.
-
-### Fault 1: the download could never succeed
-
-`huggingface.co` is unreachable from this machine. `hf-mirror.com` serves the same files and
-answers in ~2 s. Nothing set `env.remoteHost`, so the first model load failed, the cache
-directory was never created, and because every other feature kept working there was nothing
-to notice.
-
-### Fault 2: the integrity check validated a path nothing wrote
-
-`defaultArtifactPath` built `transformers/<model>/<revision>/onnx/model_quantized.onnx`.
-transformers.js omits the revision directory when the revision is `main`, so the downloader
-wrote `transformers/<model>/onnx/...` and the check looked elsewhere. Every load then failed
-with *the downloaded embedding artifact failed integrity validation* — while the file on disk
-matched both the size and the sha256 recorded in the source exactly.
-
-A misleading error message is worse than no message: it sent me to re-download a file that
-was already byte-perfect.
-
-### The model itself was wrong for the job
-
-`DEFAULT_EMBED_MODEL` was `Xenova/all-MiniLM-L6-v2`, English-only. Measured on five Chinese
-sentences:
-
-| pair | all-MiniLM-L6-v2 | bge-small-zh-v1.5 |
-|---|---|---|
-| same topic (女性配角 / 男角色) | 0.629 | **0.509** |
-| unrelated (女性配角 / 散热) | ~0.65 | **0.234** |
-| overall spread | 0.18 | **0.27** |
-
-With the English model an unrelated pair outscored a related one. A semantic route in that
-state adds noise to RRF fusion rather than signal, and nothing announces it — results simply
-look plausible and rank badly.
-
-`bge-small-zh-v1.5` puts the right pair first and the wrong pair last. It is 512-dimensional
-rather than 384; no dimension is hardcoded, but a store built with the old model must be
-rebuilt via `repair_embeddings`.
-
-### The pattern, now seen five times
-
-D7 (ASR fell back to an English model), D25 (OCR fell back to an English model), D26
-(single-character LIKE manufactured hits), D27 fault 1 (no mirror, so the feature silently
-never ran), D27 fault 2 (validated the wrong path). **Every one of them reported success.**
-
-The common shape is not "a bug" but "a component that declines to participate and does not
-say so". The countermeasure that has actually worked is narrow and mechanical: make the
-component prove it ran, with a number, on real data.
-
-## D26 — A single character in a LIKE scan manufactures hits, not noise
-
-The query router dropped single CJK characters so that a query like `字符串` would search
-`字符` rather than `字`, `符`, `串`, each of which matches most of any Chinese transcript.
-
-The guard was `if (effective.length > 1)`. `Intl.Segmenter` splits `露琪亚` into
-`露` + `琪` + `亚` — three single characters — so there was no longer term for the guard to
-prefer, and the fragments passed straight through to `LIKE '%露%' OR '%琪%' OR '%亚%'`.
-
-### Why the failure was invisible for a whole round
-
-`%露%` matches 露出, 透露, 露面. `%亚%` matches 亚洲, 亚军. Those are noise, and noise is
-visible as a bad result set. The dangerous case is different: **a single character can match
-a segment that contains the character somewhere else entirely.**
-
-Searching `厌男厌女` 'found' the segment that actually said `艳男艳女`. The segment also
-contained `我也确实挺厌你们这种智商水平的男男女女`. `LIKE '%厌%'` matched a real character in a
-real sentence — just not the one being looked for.
-
-Measured two ways on the real recording:
-
-| Method | Result |
-|---|---|
-| `hits.length > 0` | **4 / 5 queries 'recall' the phrase** |
-| the expected segment is actually returned | **1 / 4** |
-
-The 4/5 was reported as a success and nearly became a feature claim. The only genuine hit is
-`灰原哀` → `灰原爱`, and it works because `灰原` is a real two-character word present in the
-stored text — not because of fuzzy matching.
-
-### The fix
-
-Single characters are never fragments of a longer query. A query that really is one
-character still searches that character, because that is what was asked for.
-
-### The measurement lesson, which outlives the bug
-
-`hits.length > 0` cannot distinguish "found the thing" from "found something". Every
-retrieval assertion from now on names the expected segment and its timestamp:
-
-```js
-{ query: '露琪亚', expect_start_ms: 680000 }   // PASS only if that segment is returned
-```
-
-This is the same shape as the five bad acceptance criteria in D23 and D25's silent OCR
-fallback: **the check ran, reported success, and proved nothing.**
-
-## D25 — OCR is off by default, because frames are for looking at
-
-The pipeline ran tesseract.js over every keyframe to build a keyword index of on-screen
-text. On the first real Chinese video that produced **126 OCR blocks of pure noise** —
-`7)`, `(=`, `RAE` — while costing minutes of ingest time and reporting no error.
-
-### The mechanism
-
-`ocr.js` called `createWorker('eng')`. Changing it to `chi_sim+eng` was necessary but not
-sufficient: tesseract.js downloads language data on first use, and the cache held only
-`eng.traineddata`. **When `chi_sim` is unavailable the worker falls back to English and says
-nothing** — the same silent-degradation shape as D7's ASR fallback, in a second place.
-
-### Why the feature was redundant
-
-`peek_frame` already returns the frame itself:
-
-```js
-content.push(imageContent(readFileSync(frame.path).toString('base64')));  // peek-frame.js:77
-```
-
-The vision model reads that image directly. OCR existed only to make screen text
-*keyword-searchable* — a real feature, but a much narrower one than "let the model see the
-screen". Paying minutes per ingest to serve the narrower one, badly, is a bad trade.
-
-`classifyFrame` also depended on OCR to label frames `code` / `slide` / `talking_head`. On
-a frame showing two large lines of text it returned `talking_head`, so the label was not
-carrying its weight either.
-
-### The change
-
-Keyframes and OCR are now separate concerns:
-
-| Output | Controlled by | Default |
-|---|---|---|
-| keyframes for `peek_frame` | `visual` | **on** — this is the core of the product |
-| on-screen-text index | `VCM_OCR` | **off** |
-
-A failing OCR pass no longer discards the frames around it; it logs once and continues
-with an empty block list, because the frames are what the tool depends on.
-
-Measured on a forced re-ingest: `frames: 2 | ocr blocks: 0`.
-
-### What "off" does not mean
-
-It does not mean OCR is worthless. If screen-text search is genuinely needed, the answer is
-not the current tesseract.js path — it is **PP-OCRv6**, the current generation of
-PaddleOCR (PPLCNetV4 backbone, tiny/small/medium, 50 languages from one model; medium
-reports +5.1 % recognition accuracy and 2.37x GPU speed over PP-OCRv5_server at 34.5 M
-parameters). PaddleOCR also ships an official MCP server and an Intel Arc guide, which
-matters on this machine.
-
-Not adopted now: it is a Python-sidecar sized dependency, and R8's no-Python rule exists
-for good reasons. Recorded so the next person does not reach for tesseract.js again.
-
-## D24 — The real transcript granularity is 45 seconds, ten times D15's assumption
-
-D15 was built on "VAD segments P50 2.8 s, max 8–15 s", and concluded that timestamp
-precision could be left coarse because a 1-second error is imperceptible. The first
-30-minute real recording measured **P50 41.5 s, max 50.2 s**.
-
-That is not a small drift. It is the wrong order of magnitude, and it was invisible on
-every clip tested before, because those clips were 160 seconds long and produced two or
-three segments.
-
-### Where the 45 seconds came from
-
-Two mechanisms, and the obvious suspect was the wrong one.
-
-**The VAD was innocent.** `--vad-maxseg 30000` looked like the cause. Sweeping it on a
-120-second excerpt: 30000 gave P50 4.2 s, 5000 gave 5.0 s, 3000 gave 3.0 s. The raw cues
-were already fine.
-
-**`mergeCues` was the cause.** `ingest.js:231` calls `mergeCues(parseVtt(vtt))` with no
-options, so `maxChars` fell back to 300 — and **300 characters of Chinese speech is about
-45 seconds**. Measured on the full recording:
-
-| maxChars | segments | P50 | max | anchor hits |
-|---|---|---|---|---|
-| 300 (old) | 40 | **45.0 s** | 50.0 s | 20 |
-| 120 | 108 | 16.5 s | 21.9 s | 22 |
-| **80 (new)** | **173** | **10.0 s** | 15.0 s | **25** |
-| 50 | 318 | 5.0 s | 10.0 s | 28 |
-
-### Why this is not a tuning preference
-
-At 300 characters a topic mentioned three times in half an hour collapses into one
-segment with one timestamp. The caller learns *that* it was mentioned, never *where* it
-was mentioned, and the second and third occurrences are unreachable. At 80 characters the
-same eight queries hit 25 times instead of 20, and the extra hits are exactly those
-repeated mentions.
-
-This matters more for this project than for a normal search box, because the segment is
-the retrieval unit **and** the thing `peek_frame` is aimed at. A 45-second segment answers
-"what was said" while destroying "where to look".
-
-### What stayed unchanged
-
-`--vad-maxseg` stays at 30000. Since `mergeCues` re-splits anyway, VAD granularity does not
-reach the output — measured identical segment shapes at 3 s and at 30 s of maxseg — so a
-generous value costs nothing and avoids cutting mid-phrase.
-
-### The lesson that already applied once
-
-This is the same shape as D22: **the assumption was tested on a sample too short to
-falsify it.** 160-second clips produce two segments, and two segments cannot show you a
-distribution. The first 30-minute recording found it immediately.
-
-## D15 — Do not chase timestamp precision; align to scene changes
-
-**Chosen.** Accept VAD-segment granularity (P50 2.8 s, max 8-15 s). Do not re-segment audio to shrink cues. When a search hits character `k` in a segment, interpolate `t_est` by character ratio, then snap to the nearest **stable scene-change frame**.
-
-**Why — two verified studies.**
-
-**Lee & Levin (2024)**, *Journal of Experimental Psychology: General* 153(6), 1449-1463, "Evidence for an event-integration window". Experiment 1 used narrated **screen-capture instructional videos** — exactly this project's content — and displaced the audio by 0, 1, 3 and 7 seconds. Findings: 1 s offsets produced no measurable effect and were undetectable; 3 s produced none of the measured effects and were "barely detectable"; only 7 s reliably increased segmentation uncertainty and perceived workload. **Humans tolerate up to ~3 s of audio-visual misalignment without noticing.**
-
-**Han, Xie & Zisserman (2022)**, CVPR, "Temporal Alignment Networks for Long-term Video" (arXiv:2204.02968). Their HTM-Align annotation set — 80 instructional videos, 49K sentences manually checked, 13K manually aligned — found only ~30% of narrated sentences are visually grounded at all, and only ~15% are both alignable *and* correctly aligned to their ASR timestamps. The paper names three noise sources: unrelated chatter, alignment offset, and narration order differing from action order.
-
-**Consequence.** Pushing speech timestamps from +/-1.5 s (interpolation) to +/-0.1 s (word-level) buys nothing, because the audio *itself* leads or lags the screen by more than that. What determines whether a fetched frame shows the right thing is scene-change stability, not speech-boundary accuracy. This also retires the argument for switching engines on timestamp grounds — and the argument against Paraformer on the same grounds.
-
-**Caveat.** Neither study measured Chinese programming videos. The direction is well supported; the exact magnitude is not. Measure `dt = t_screen_stable - t_speech` on 15 sampled moments in the local Bilibili series before quoting a number anywhere.
-
-## D13 — Switch the ASR engine to FunASR; **Paraformer**, not SenseVoice
-
-> **Revised 2026-11-26.** This ADR first chose SenseVoice on the strength of one episode. A second,
-> code-heavy sample reversed the choice. The original reasoning is kept below because the reason it
-> was wrong is instructive.
-
-**Chosen.** FunASR `llama-funasr-paraformer` with `paraformer-q8.gguf` + `fsmn-vad.gguf`, from
-`modelscope/FunASR` release `runtime-llamacpp-v0.2.6` (Windows x64 AVX2). No Python at runtime.
-
-**Why Paraformer over SenseVoice — consistency, not accuracy.**
-
-On a TypeScript course (Bilibili `av371304916`, episodes p04/p05/p11), `TypeScript` is spoken 15 times:
-
-| engine | variants | correct |
-|---|---|---|
-| SenseVoice | `tscript`(8) `typepescript`(4) `typescript`(2) `tpescript`(1) | **2/15** |
-| **Paraformer** | `typescript`(14) `hellotypescript`(1) | **15/15** |
-
-(`hellotypescript` is "hello typescript" run together — not a misspelling.)
-
-SenseVoice spells the same word four ways. A search for `typescript` finds 2 of 15 mentions; a search
-for any one misspelling finds at most 8. Paraformer needs one search. In episode p05 the gap is total:
-SenseVoice never once produces `typescript`, Paraformer produces it both times it is said. On a transcript-first design the
-index quality is the product, so variance is a correctness bug.
-
-Speed is a tie (p04 7.6s vs 7.4s, p05 18.8s vs 18.0s, p11 13.7s vs 13.3s — both ~27x realtime).
-
-An earlier revision claimed Paraformer covered 7/10 expected TypeScript terms against SenseVoice's
-6/10. **That test was invalid**: `enum`, `interface` and `boolean` appear in neither engine's output
-because the episodes never discuss them. Chinese-word recall on this corpus is identical at 6/7 for
-both. The only measured difference that holds is `TypeScript` consistency.
-
-**Why the first choice was wrong.** The NameError episode only exercised four common English terms and
-four Chinese words. SenseVoice won that sample on Chinese spelling (`字符串`, `报错`) — errors a
-correction table fixes cheaply (D14). It lost on English identifiers — errors no correction table can
-fix without enumerating every library name in existence. **Identifiers are the unrepairable class, so
-they decide the choice.**
-
-**A shared failure, not a differentiator.** `JS` comes out as `gs` **identically** in both engines
-(25 `gs` forms, 3 `js` forms each). The speaker says it with a hard G. Fix with a `gs`->`js` entry —
-allowed under D14 since `gs` is not a Chinese word.
-
-**What this costs.** R8's whitelist is dead as written: P1-P4 all edit `whisper.js`, which assumes
-whisper-cli is the engine. See D16 for how that is resolved.
-
-**What it does not fix.** Neither FunASR model has its own timestamps — `--srt` without `--vad` emits
-one cue for the whole file, measured for both. Cue granularity stays bound to `fsmn-vad`; see D15 for
-why that is acceptable.
-
-### Original reasoning (kept for the record, no longer operative)
-
-**Former choice.** FunASR `llama-funasr-sensevoice` with `sensevoice-small-q8.gguf` + `fsmn-vad.gguf`, from `modelscope/FunASR` release `runtime-llamacpp-v0.2.6` (Windows x64 AVX2).
-
-**Why.** Measured on real human speech (`docs/asr-engine-comparison.md`), 160.8 s of a Chinese tutorial that names `NameError` explicitly:
-
-| engine | anchors | wall | realtime |
-|---|---|---|---|
-| whisper small-q8 | 2/7 | 14.6 s | 11x |
-| whisper medium-q5_0 | 5/7 | 53.8 s | 3x |
-| **sensevoice-small-q8** | **7/7** | **4.7 s** | **34x** |
-| **paraformer-q8** | **7/7** | **4.3 s** | **37x** |
-
-Both FunASR models fix the two Chinese-word errors (`字符串`, `报错`) that **neither** Whisper size recovers, at 11x medium's speed. Whisper small is not viable for Chinese at all — it reads `Python` as `拍摄`, which no downstream cleverness repairs.
-
-**Paraformer detail.** It is the only engine that emits `nameerror` as a single token, so it matches the canonical form without normalization. A real, if small, advantage over SenseVoice.
-
-**What this costs.** R8's whitelist is dead as written: P1-P4 all edit `whisper.js`, which assumes whisper-cli is the engine. Options are a shim binary named `whisper-cli.exe`, a real patch to `whisper.js` (needs re-review), or running both engines and aligning. This needs a decision before implementation, not during.
-
-**What it does not fix.** Neither FunASR model has its own timestamps — `--srt` without `--vad` emits one cue for the whole file, measured for both. Cue granularity stays bound to `fsmn-vad`, and `--vad-maxseg` trades longer cues for mid-word cuts.
-
-## D12 — Normalize text before matching, everywhere
-
-**Chosen.** Strip whitespace and lowercase on both sides of every anchor comparison, and apply the same normalization in the retrieval layer.
-
-**Why.** Medium transcribes `NameError` as `Name Error` — two words, one space. Every letter is right. Exact substring matching scores that as a miss and reports 3/5 where the true score is 4/5. The measurement error was mine, but the underlying issue is real: a user searching `NameError` against that transcript gets nothing.
-
-**Consequence.** The T4 retrieval acceptance test cannot be "does the query string appear"; it has to be "does the query match after normalization". Any later BM25 or embedding layer needs the same treatment, and the normalization must be applied when *indexing*, not only when querying, or the two sides will not line up.
-
-## D10 — Name is contested; do not publish to npm yet
-
-**Chosen.** Keep the working name `cuepoint` locally while the collision is unresolved.
-
-**Why.** `caomaocao/cuepoint` (GitHub, 4★) describes itself as "Turn any video into a self-contained, replayable slide deck or notes — a portable agent skill. Every frame & quote deep-links back to the most relevant moment in the source", tagged `agent-skill asr ffmpeg transcription video-to-slides yt-dlp`. Same problem, same stack. `stuchain/CuePoint` (DJ library cleanup, 18★) is a secondary collision.
-
-Availability as of 2026-11-25: npm `cuepoint` free, `cueframe` **taken**, `peekframe` free, `skimframe` free.
-
-The GitHub repo `coding-chong/cuepoint` is already public. If the name changes, the remote changes with it — so decide before either earns links.
