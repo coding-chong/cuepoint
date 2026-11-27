@@ -1,0 +1,23 @@
+{
+  "name": "cuepoint-runtime",
+  "version": "0.8.0-ejected.1",
+  "private": true,
+  "type": "module",
+  "description": "Ejected runtime from video-context-mcp 0.8.0. Commit 1 is the pristine upstream build; the patches are applied in the next commit so that git diff shows exactly what changed.",
+  "main": "dist/index.js",
+  "bin": {
+    "cuepoint-runtime": "./dist/index.js"
+  },
+  "dependencies": {
+    "@lancedb/lancedb": "^0.22.0",
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "apache-arrow": "^18.0.0",
+    "better-sqlite3": "^12.0.0",
+    "onnxruntime-node": "^1.20.0",
+    "sharp": "^0.33.0",
+    "tar": "^7.0.0",
+    "tesseract.js": "^5.0.0",
+    "unzipper": "^0.12.0",
+    "zod": "^3.23.0"
+  }
+}
