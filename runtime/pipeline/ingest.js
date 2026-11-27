@@ -5,6 +5,7 @@ import { CacheManager } from '../cache.js';
 import { VcmError } from '../errors.js';
 import { resolveRef } from '../ids.js';
 import { RuntimeManager } from '../runtime/manager.js';
+import { normalizeText } from '../normalize.js';
 import { extractFrames } from './frames.js';
 import { classifyFrame, ocrFrame } from './ocr.js';
 import { mergeCues, parseVtt } from './vtt.js';
@@ -228,11 +229,11 @@ export class IngestManager {
      */
     applyTranscript(videoId, vtt, source, captionTrack) {
         const segments = mergeCues(parseVtt(vtt));
-        const insert = this.db.prepare('INSERT INTO segments (video_id, start_ms, end_ms, text, source) VALUES (?, ?, ?, ?, ?)');
+        const insert = this.db.prepare('INSERT INTO segments (video_id, start_ms, end_ms, text, source, text_norm) VALUES (?, ?, ?, ?, ?, ?)');
         this.db.transaction(() => {
             this.db.prepare('DELETE FROM segments WHERE video_id = ?').run(videoId);
             for (const s of segments)
-                insert.run(videoId, s.startMs, s.endMs, s.text, source);
+                insert.run(videoId, s.startMs, s.endMs, s.text, source, normalizeText(s.text));
             this.db
                 .prepare('UPDATE videos SET captions_lang = ?, captions_auto = ? WHERE id = ?')
                 .run(captionTrack?.lang ?? null, captionTrack ? (captionTrack.auto ? 1 : 0) : null, videoId);
@@ -538,18 +539,37 @@ export class IngestManager {
                 frameIds.push(Number(res.lastInsertRowid));
             }
         })();
+        // Frames are always kept: peek_frame hands the image straight to a vision
+        // model, which reads it better than any OCR pass. OCR is only the screen-text
+        // keyword index and is opt-in, because it costs minutes and the wasm path
+        // degrades to an English model without saying so.
+        if (!this.config.ocrEnabled) {
+            this.setStage(ref.id, 'ocr', 95);
+            return;
+        }
         this.setStage(ref.id, 'ocr', 65);
         const updateClass = this.db.prepare('UPDATE frames SET class = ? WHERE id = ?');
-        const insertBlock = this.db.prepare('INSERT INTO ocr_blocks (frame_id, text, bbox_json, conf) VALUES (?, ?, ?, ?)');
+        const insertBlock = this.db.prepare('INSERT INTO ocr_blocks (frame_id, text, bbox_json, conf, text_norm) VALUES (?, ?, ?, ?, ?)');
         for (let i = 0; i < frames.length; i++) {
             const frame = frames[i];
-            const blocks = await ocrFrame(frame.path, this.config); // throws only on missing binary
+            let blocks = [];
+            try {
+                blocks = await ocrFrame(frame.path, this.config);
+            }
+            catch (err) {
+                // A missing or failing OCR model must not lose the frames that were
+                // just extracted — they are the part peek_frame depends on. Log once
+                // and continue with an empty block list.
+                if (i === 0) {
+                    console.error(`[video-context-mcp] OCR failed, frames kept: ${err instanceof Error ? err.message : String(err)}`);
+                }
+            }
             this.assertOwnsJob(ref.id);
             const cls = classifyFrame(blocks);
             this.db.transaction(() => {
                 updateClass.run(cls, frameIds[i]);
                 for (const b of blocks) {
-                    insertBlock.run(frameIds[i], b.text, JSON.stringify(b.bbox), b.conf);
+                    insertBlock.run(frameIds[i], b.text, JSON.stringify(b.bbox), b.conf, normalizeText(b.text));
                 }
             })();
             if (i % 5 === 4) {

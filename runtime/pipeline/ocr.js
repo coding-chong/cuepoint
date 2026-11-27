@@ -104,8 +104,12 @@ async function getWasmWorker(config) {
     }
     mkdirSync(cacheDir, { recursive: true });
     wasmCacheDir = cacheDir;
+    // 'eng' alone cannot read Chinese on-screen text, which is the whole point of
+    // OCR in a Chinese-language video. The language is configurable so the wasm
+    // path can train/load chi_sim without editing this file again.
+    const ocrLang = process.env.VCM_OCR_LANG || 'chi_sim+eng';
     wasmWorker = import('tesseract.js')
-        .then(({ createWorker, OEM }) => createWorker('eng', OEM.LSTM_ONLY, {
+        .then(({ createWorker, OEM }) => createWorker(ocrLang, OEM.LSTM_ONLY, {
         cachePath: cacheDir,
         logger: (message) => {
             if (message.status === 'recognizing text')

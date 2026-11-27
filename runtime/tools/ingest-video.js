@@ -18,8 +18,10 @@ export const inputSchema = {
     visual: z
         .boolean()
         .optional()
-        .describe('Download the video and index keyframes+OCR for peek_frame/crop_region and screen-text ' +
-        'search (default true; adds minutes for long videos). Set false for fast transcript-only ingest.'),
+        .describe('Download the video and index keyframes for peek_frame/crop_region (default true). ' +
+        'Keyframes are what the vision model looks at, so this is the expensive but essential part. ' +
+        'On-screen-text OCR is separate and off by default: enable it with VCM_OCR=on when keyword ' +
+        'search over screen text is actually needed.'),
     embed: z
         .boolean()
         .optional()

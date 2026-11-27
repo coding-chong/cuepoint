@@ -136,6 +136,16 @@ export async function runCli(argv) {
                 },
                 asr: {
                     backend: config.asrBackend,
+                    // `asrModel` is the Transformers model name and stays at its default
+                    // whatever the native engine is, so reporting it made `doctor` look
+                    // unchanged after an engine swap. It is kept under its own key;
+                    // `engine` names what will actually run.
+                    engine: config.whisperModel
+                        ? (config.whisperModel.toLowerCase().endsWith('.gguf') ? 'funasr' : 'whisper.cpp')
+                        : 'transformers',
+                    native_model: config.whisperModel ?? null,
+                    native_binary: config.binaryOverrides.whisper ?? null,
+                    vad: config.funasrVad ?? null,
                     model: config.asrModel,
                     revision: config.asrRevision,
                     cache_ready: existsSync(join(config.cacheDir, 'transformers')),
@@ -162,6 +172,7 @@ export async function runCli(argv) {
                 if (component.remediation)
                     console.error(`  ${component.remediation}`);
             }
+            console.error(`asr: ${result.fallbacks.asr.engine}${result.fallbacks.asr.native_model ? ` (${result.fallbacks.asr.native_model})` : ''}`);
             console.error(`embeddings: ${embeddingHealth.state} (${embeddingHealth.model}@${embeddingHealth.revision})${embeddingHealth.path ? ` — ${embeddingHealth.path}` : ''}`);
             if (embeddingHealth.remediation)
                 console.error(`  ${embeddingHealth.remediation}`);

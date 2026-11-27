@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
+import { normalizeText } from './normalize.js';
 const SQLITE_BUSY_TIMEOUT_MS = 5000;
 /** Ordered pipeline stages (whisper/frames/ocr/embed are conditional). */
 export const PIPELINE_STAGES = [
@@ -41,7 +42,8 @@ CREATE TABLE segments (
   start_ms INTEGER NOT NULL,
   end_ms INTEGER NOT NULL,
   text TEXT NOT NULL,
-  source TEXT NOT NULL DEFAULT 'captions'
+  source TEXT NOT NULL DEFAULT 'captions',
+  text_norm TEXT
 );
 CREATE INDEX idx_segments_video ON segments(video_id, start_ms);
 
@@ -70,24 +72,25 @@ CREATE TABLE ocr_blocks (
   frame_id INTEGER NOT NULL REFERENCES frames(id) ON DELETE CASCADE,
   text TEXT NOT NULL,
   bbox_json TEXT,
-  conf REAL
+  conf REAL,
+  text_norm TEXT
 );
 
 CREATE VIRTUAL TABLE segments_fts USING fts5(
-  text,
+  text_norm,
   content='segments',
   content_rowid='id',
-  tokenize='porter unicode61'
+  tokenize='trigram'
 );
 CREATE TRIGGER segments_ai AFTER INSERT ON segments BEGIN
-  INSERT INTO segments_fts(rowid, text) VALUES (new.id, new.text);
+  INSERT INTO segments_fts(rowid, text_norm) VALUES (new.id, new.text_norm);
 END;
 CREATE TRIGGER segments_ad AFTER DELETE ON segments BEGIN
-  INSERT INTO segments_fts(segments_fts, rowid, text) VALUES ('delete', old.id, old.text);
+  INSERT INTO segments_fts(segments_fts, rowid, text_norm) VALUES ('delete', old.id, old.text_norm);
 END;
 CREATE TRIGGER segments_au AFTER UPDATE ON segments BEGIN
-  INSERT INTO segments_fts(segments_fts, rowid, text) VALUES ('delete', old.id, old.text);
-  INSERT INTO segments_fts(rowid, text) VALUES (new.id, new.text);
+  INSERT INTO segments_fts(segments_fts, rowid, text_norm) VALUES ('delete', old.id, old.text_norm);
+  INSERT INTO segments_fts(rowid, text_norm) VALUES (new.id, new.text_norm);
 END;
 `;
 export function openDb(cacheDir) {
@@ -95,25 +98,28 @@ export function openDb(cacheDir) {
     const db = new Database(join(cacheDir, 'index.sqlite'), { timeout: SQLITE_BUSY_TIMEOUT_MS });
     db.pragma('journal_mode = WAL');
     db.pragma('foreign_keys = ON');
+    // SQL triggers cannot call JavaScript, so text_norm is computed here and
+    // used by the migration below. Registration must precede migrate().
+    db.function('vcm_normalize', { deterministic: true }, (s) => (s == null ? '' : normalizeText(s)));
     migrate(db);
     return db;
 }
 const SCHEMA_V2 = `
 CREATE VIRTUAL TABLE ocr_fts USING fts5(
-  text,
+  text_norm,
   content='ocr_blocks',
   content_rowid='id',
-  tokenize='porter unicode61'
+  tokenize='trigram'
 );
 CREATE TRIGGER ocr_ai AFTER INSERT ON ocr_blocks BEGIN
-  INSERT INTO ocr_fts(rowid, text) VALUES (new.id, new.text);
+  INSERT INTO ocr_fts(rowid, text_norm) VALUES (new.id, new.text_norm);
 END;
 CREATE TRIGGER ocr_ad AFTER DELETE ON ocr_blocks BEGIN
-  INSERT INTO ocr_fts(ocr_fts, rowid, text) VALUES ('delete', old.id, old.text);
+  INSERT INTO ocr_fts(ocr_fts, rowid, text_norm) VALUES ('delete', old.id, old.text_norm);
 END;
 CREATE TRIGGER ocr_au AFTER UPDATE ON ocr_blocks BEGIN
-  INSERT INTO ocr_fts(ocr_fts, rowid, text) VALUES ('delete', old.id, old.text);
-  INSERT INTO ocr_fts(rowid, text) VALUES (new.id, new.text);
+  INSERT INTO ocr_fts(ocr_fts, rowid, text_norm) VALUES ('delete', old.id, old.text_norm);
+  INSERT INTO ocr_fts(rowid, text_norm) VALUES (new.id, new.text_norm);
 END;
 `;
 function migrate(db) {
@@ -192,6 +198,70 @@ function migrate(db) {
         db.transaction(() => {
             db.exec('ALTER TABLE videos ADD COLUMN upload_date TEXT');
             db.pragma('user_version = 8');
+        })();
+    }
+    if (version < 9) {
+        // FTS5's unicode61 tokenizer treats a run of CJK characters as a single
+        // token, so Chinese queries never matched. Trigram over a normalized copy
+        // fixes it. Existing databases need the columns, the backfill, and a full
+        // FTS rebuild because 'rebuild' alone keeps the OLD tokenizer.
+        db.transaction(() => {
+            const hasColumn = (table, col) => db
+                .prepare(`PRAGMA table_info(${table})`)
+                .all()
+                .some((c) => c.name === col);
+            if (!hasColumn('segments', 'text_norm'))
+                db.exec('ALTER TABLE segments ADD COLUMN text_norm TEXT');
+            if (!hasColumn('ocr_blocks', 'text_norm'))
+                db.exec('ALTER TABLE ocr_blocks ADD COLUMN text_norm TEXT');
+            db.exec(`
+        UPDATE segments   SET text_norm = vcm_normalize(text) WHERE text_norm IS NULL;
+        UPDATE ocr_blocks SET text_norm = vcm_normalize(text) WHERE text_norm IS NULL;
+      `);
+            // The triggers are part of the schema and were written against the OLD
+            // column (new.text). Dropping the virtual table does NOT drop them, so
+            // without this re-creation every later INSERT fails with
+            //   table segments_fts has no column named text
+            // That is silent at migration time and breaks all ingestion afterwards.
+            db.exec(`
+        DROP TRIGGER IF EXISTS segments_ai;
+        DROP TRIGGER IF EXISTS segments_ad;
+        DROP TRIGGER IF EXISTS segments_au;
+        DROP TRIGGER IF EXISTS ocr_ai;
+        DROP TRIGGER IF EXISTS ocr_ad;
+        DROP TRIGGER IF EXISTS ocr_au;
+        DROP TABLE IF EXISTS segments_fts;
+        CREATE VIRTUAL TABLE segments_fts USING fts5(
+          text_norm, content='segments', content_rowid='id', tokenize='trigram'
+        );
+        CREATE TRIGGER segments_ai AFTER INSERT ON segments BEGIN
+          INSERT INTO segments_fts(rowid, text_norm) VALUES (new.id, new.text_norm);
+        END;
+        CREATE TRIGGER segments_ad AFTER DELETE ON segments BEGIN
+          INSERT INTO segments_fts(segments_fts, rowid, text_norm) VALUES ('delete', old.id, old.text_norm);
+        END;
+        CREATE TRIGGER segments_au AFTER UPDATE ON segments BEGIN
+          INSERT INTO segments_fts(segments_fts, rowid, text_norm) VALUES ('delete', old.id, old.text_norm);
+          INSERT INTO segments_fts(rowid, text_norm) VALUES (new.id, new.text_norm);
+        END;
+        DROP TABLE IF EXISTS ocr_fts;
+        CREATE VIRTUAL TABLE ocr_fts USING fts5(
+          text_norm, content='ocr_blocks', content_rowid='id', tokenize='trigram'
+        );
+        CREATE TRIGGER ocr_ai AFTER INSERT ON ocr_blocks BEGIN
+          INSERT INTO ocr_fts(rowid, text_norm) VALUES (new.id, new.text_norm);
+        END;
+        CREATE TRIGGER ocr_ad AFTER DELETE ON ocr_blocks BEGIN
+          INSERT INTO ocr_fts(ocr_fts, rowid, text_norm) VALUES ('delete', old.id, old.text_norm);
+        END;
+        CREATE TRIGGER ocr_au AFTER UPDATE ON ocr_blocks BEGIN
+          INSERT INTO ocr_fts(ocr_fts, rowid, text_norm) VALUES ('delete', old.id, old.text_norm);
+          INSERT INTO ocr_fts(rowid, text_norm) VALUES (new.id, new.text_norm);
+        END;
+        INSERT INTO segments_fts(segments_fts) VALUES('rebuild');
+        INSERT INTO ocr_fts(ocr_fts) VALUES('rebuild');
+      `);
+            db.pragma('user_version = 9');
         })();
     }
 }

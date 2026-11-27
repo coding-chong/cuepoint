@@ -1,8 +1,44 @@
 import { z } from 'zod';
 import { toToolError } from '../errors.js';
+import { escapeLike, normalizeWithMap } from '../normalize.js';
+import { buildFtsMatch, routeQuery } from '../query-route.js';
 import { rrfFuse } from '../utils/rrf.js';
 import { formatMs } from '../utils/time.js';
 import { textResult } from './shared.js';
+
+/** Recall window per list before fusion. Small windows drop the most precise hit
+ *  when a video mentions one term often and another rarely. */
+const RECALL = 60;
+
+/**
+ * Highlight matched terms inside the ORIGINAL text.
+ *
+ * SQLite's snippet() cannot be used here: the FTS index stores normalized text, so
+ * a snippet would show `nameerror` with its original spacing and capitalisation
+ * stripped, and the LIKE path cannot call snippet() at all. Mapping positions back
+ * through normToRaw keeps the two paths producing identical output.
+ */
+function highlight(segment, terms) {
+    const { raw, norm, normToRaw } = normalizeWithMap(segment);
+    if (!norm || normToRaw.length === 0)
+        return raw.length > 120 ? `${raw.slice(0, 120)}…` : raw;
+    let best = null;
+    for (const term of terms) {
+        const at = norm.indexOf(term);
+        if (at < 0) continue;
+        if (!best || term.length > best.term.length) best = { at, term };
+    }
+    if (!best)
+        return raw.length > 120 ? `${raw.slice(0, 120)}…` : raw;
+    const startRaw = normToRaw[best.at];
+    const endRaw = normToRaw[Math.min(best.at + best.term.length - 1, normToRaw.length - 1)] + 1;
+    const from = Math.max(0, startRaw - 30);
+    const to = Math.min(raw.length, endRaw + 30);
+    const pre = (from > 0 ? '…' : '') + raw.slice(from, startRaw);
+    const mid = `«${raw.slice(startRaw, endRaw)}»`;
+    const post = raw.slice(endRaw, to) + (to < raw.length ? '…' : '');
+    return pre + mid + post;
+}
 export const name = 'search_videos';
 export const description = 'Hybrid search across all ingested videos: full-text AND semantic (dense embeddings) over both ' +
     'spoken transcript and on-screen OCR text, fused by reciprocal rank. Returns hits labeled ' +
@@ -44,9 +80,13 @@ export function handler(deps) {
         try {
             const limit = args.limit ?? 8;
             const perList = Math.max(limit, 8);
-            const speechSql = `
-        SELECT s.id AS ref_id, s.video_id, v.title, s.start_ms AS ts_ms,
-               snippet(segments_fts, 0, '«', '»', '…', 14) AS snip
+            const route = routeQuery(args.query);
+            const match = buildFtsMatch(route.trigram);
+            const likeTerms = route.like;
+            // FTS and LIKE are separate statements rather than one OR-ed query: a
+            // trigram MATCH needs 3+ characters, and LIKE cannot use the FTS index.
+            const speechFtsSql = `
+        SELECT s.id AS ref_id, s.video_id, v.title, s.start_ms AS ts_ms, s.text AS body
         FROM segments_fts
         JOIN segments s ON s.id = segments_fts.rowid
         JOIN videos v ON v.id = s.video_id
@@ -54,9 +94,8 @@ export function handler(deps) {
         ${args.video_id ? 'AND s.video_id = @vid' : ''}
         ORDER BY rank
         LIMIT @limit`;
-            const screenSql = `
-        SELECT f.id AS ref_id, f.video_id, v.title, f.ts_ms,
-               snippet(ocr_fts, 0, '«', '»', '…', 14) AS snip
+            const screenFtsSql = `
+        SELECT f.id AS ref_id, f.video_id, v.title, f.ts_ms, b.text AS body
         FROM ocr_fts
         JOIN ocr_blocks b ON b.id = ocr_fts.rowid
         JOIN frames f ON f.id = b.frame_id
@@ -65,31 +104,84 @@ export function handler(deps) {
         ${args.video_id ? 'AND f.video_id = @vid' : ''}
         ORDER BY rank
         LIMIT @limit`;
-            const run = (sql, match) => {
-                const params = { q: match, limit: perList };
+
+            const speech = [];
+            const screen = [];
+            const seen = new Set();
+            const collect = (target, rows) => {
+                for (const row of rows) {
+                    const key = `${target === speech ? 'seg' : 'frame'}-${row.ref_id}`;
+                    if (seen.has(key))
+                        continue;
+                    seen.add(key);
+                    target.push({ ...row, key });
+                }
+            };
+            const runWith = (sql, a, b, target) => {
+                const params = {};
+                for (const [k, v] of Object.entries(a))
+                    params[k] = v;
                 if (args.video_id)
                     params.vid = args.video_id;
-                return deps.db.prepare(sql).all(params);
+                try {
+                    collect(target, deps.db.prepare(sql).all(params));
+                }
+                catch {
+                    // A malformed MATCH must not sink the whole search; the LIKE and
+                    // semantic lists can still produce hits.
+                }
             };
-            const runBoth = (match) => ({
-                speech: run(speechSql, match),
-                screen: run(screenSql, match),
-            });
-            let fts;
-            try {
-                fts = runBoth(args.query);
+            if (match) {
+                runWith(speechFtsSql, { q: match, limit: RECALL }, null, speech);
+                runWith(screenFtsSql, { q: match, limit: RECALL }, null, screen);
             }
-            catch {
-                // User query wasn't valid FTS5 syntax — retry as a quoted phrase.
-                fts = runBoth(`"${args.query.replace(/"/g, '""')}"`);
+            // One query per table instead of one per term, ranked by how many of the
+            // terms the row contains. Ranking by length alone silently dropped the
+            // best row: a long sentence carrying three query words loses to short
+            // rows carrying one, and a short Chinese query has no trigram path to
+            // fall back on because every term is below three characters.
+            if (likeTerms.length > 0) {
+                const conds = likeTerms.map((_, i) => `text_norm LIKE @p${i} ESCAPE '\\'`);
+                const score = likeTerms.map((_, i) => `(CASE WHEN text_norm LIKE @p${i} ESCAPE '\\' THEN 1 ELSE 0 END)`).join(' + ');
+                const params = {};
+                likeTerms.forEach((t, i) => { params[`p${i}`] = `%${escapeLike(t)}%`; });
+                params.limit = RECALL;
+                if (args.video_id)
+                    params.vid = args.video_id;
+                const speechLike = `
+        SELECT s.id AS ref_id, s.video_id, v.title, s.start_ms AS ts_ms, s.text AS body
+        FROM segments s
+        JOIN videos v ON v.id = s.video_id
+        WHERE (${conds.join(' OR ')})
+        ${args.video_id ? 'AND s.video_id = @vid' : ''}
+        ORDER BY (${score}) DESC, length(s.text) ASC
+        LIMIT @limit`;
+                const screenLike = `
+        SELECT f.id AS ref_id, f.video_id, v.title, f.ts_ms, b.text AS body
+        FROM ocr_blocks b
+        JOIN frames f ON f.id = b.frame_id
+        JOIN videos v ON v.id = f.video_id
+        WHERE (${conds.join(' OR ')})
+        ${args.video_id ? 'AND f.video_id = @vid' : ''}
+        ORDER BY (${score}) DESC, length(b.text) ASC
+        LIMIT @limit`;
+                runWith(speechLike, params, null, speech);
+                runWith(screenLike, params, null, screen);
             }
+            const hitTerms = [...route.trigram, ...likeTerms];
             const toRanked = (rows, kind) => rows.map((r) => ({
-                key: `${kind === 'speech' ? 'seg' : 'frame'}-${r.ref_id}`,
-                item: { video_id: r.video_id, title: r.title, ts_ms: r.ts_ms, kind, display: r.snip },
+                key: r.key,
+                item: {
+                    video_id: r.video_id,
+                    title: r.title,
+                    ts_ms: r.ts_ms,
+                    kind,
+                    display: highlight(r.body, hitTerms),
+                },
             }));
             const lists = [
-                toRanked(fts.speech, 'speech'),
-                toRanked(fts.screen, 'screen'),
+                toRanked(speech, 'speech'),
+                toRanked(screen, 'screen'),
             ];
             // Semantic list — skipped instantly when nothing was ever embedded, and
             // degrades to FTS-only (with a note) if the model/store misbehaves.

@@ -14,7 +14,11 @@ import { DEFAULT_EMBED_MODEL, DEFAULT_EMBED_REVISION } from '../config.js';
 import { VcmError } from '../errors.js';
 import { acquireRuntimeLock } from '../runtime/lock.js';
 const TABLE = 'chunks';
-const TRANSFORMERS_RUNTIME = '../../vendor/transformers.node.min.mjs';
+// Upstream shipped this file under dist/pipeline/, so '../../vendor' reached the package
+// root. The ejected tree drops the dist/ level, which makes that specifier resolve one
+// directory too high and the import fails — silently, because whisper.js catches it and
+// semantic search just reports unavailable. '../vendor' is where the file actually is.
+const TRANSFORMERS_RUNTIME = '../vendor/transformers.node.min.mjs';
 const BATCH_SIZE = 16;
 const MAX_DOC_CHARS = 1000;
 const MIN_SCREEN_CHARS = 20;
@@ -22,8 +26,11 @@ export const DEFAULT_EMBED_ARTIFACT = {
     model: DEFAULT_EMBED_MODEL,
     revision: DEFAULT_EMBED_REVISION,
     relativePath: 'onnx/model_quantized.onnx',
-    size: 22_972_370,
-    sha256: 'afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1',
+    // bge-small-zh-v1.5 quantized. Both values were computed from the file the mirror
+    // actually serves, not copied from documentation: a mismatch here makes every
+    // embedding load fail an integrity check.
+    size: 24_010_842,
+    sha256: '15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc',
 };
 /** Pure doc builder (unit-tested): what gets embedded for a video. */
 export function buildEmbedDocs(segments, frames) {
@@ -80,7 +87,14 @@ function defaultArtifactPath(config) {
         config.embedRevision !== DEFAULT_EMBED_ARTIFACT.revision) {
         return null;
     }
-    return join(config.cacheDir, 'transformers', DEFAULT_EMBED_ARTIFACT.model, DEFAULT_EMBED_ARTIFACT.revision, DEFAULT_EMBED_ARTIFACT.relativePath);
+    // transformers.js omits the revision directory when the revision is 'main'.
+    // Building the path unconditionally produced transformers/<model>/main/onnx/...
+    // while the downloader wrote transformers/<model>/onnx/..., so the integrity
+    // check looked at a file that was never created and every load failed.
+    const base = join(config.cacheDir, 'transformers', DEFAULT_EMBED_ARTIFACT.model);
+    return DEFAULT_EMBED_ARTIFACT.revision === 'main'
+        ? join(base, DEFAULT_EMBED_ARTIFACT.relativePath)
+        : join(base, DEFAULT_EMBED_ARTIFACT.revision, DEFAULT_EMBED_ARTIFACT.relativePath);
 }
 function assertSafeArtifactPath(config, path) {
     const root = resolve(config.cacheDir);
@@ -196,6 +210,12 @@ export async function removeInvalidEmbeddingArtifact(config) {
 async function initializePipeline(config) {
     const { pipeline, env } = (await import(TRANSFORMERS_RUNTIME));
     env.cacheDir = join(config.cacheDir, 'transformers');
+    // huggingface.co is unreachable from here; hf-mirror.com serves the same files.
+    // Without this the very first call fails and semantic search silently never
+    // works — the cache directory is simply never created, which is easy to miss
+    // because every other feature keeps working.
+    if (!process.env.HF_ENDPOINT)
+        env.remoteHost = 'https://hf-mirror.com';
     return (await pipeline('feature-extraction', config.embedModel, {
         dtype: 'q8',
         revision: config.embedRevision,

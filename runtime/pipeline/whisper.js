@@ -12,8 +12,13 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { VcmError } from '../errors.js';
+import { assertFunAsrModel, runFunAsr } from '../funasr-adapter.js';
 const execFileAsync = promisify(execFile);
-const TRANSFORMERS_RUNTIME = '../../vendor/transformers.node.min.mjs';
+// Upstream shipped this file under dist/pipeline/, so '../../vendor' reached the package
+// root. The ejected tree drops the dist/ level, which makes that specifier resolve one
+// directory too high and the import fails — silently, because whisper.js catches it and
+// semantic search just reports unavailable. '../vendor' is where the file actually is.
+const TRANSFORMERS_RUNTIME = '../vendor/transformers.node.min.mjs';
 const DEFAULT_MODEL = 'ggml-base.en.bin';
 const NATIVE_MODEL_REVISION = '5359861c739e955e79d9a303bcbc70fb988958b1';
 const MODEL_URL = `https://huggingface.co/ggerganov/whisper.cpp/resolve/${NATIVE_MODEL_REVISION}/${DEFAULT_MODEL}`;
@@ -323,18 +328,42 @@ export async function transcribeToVtt(mediaPath, workDir, config, onProgress, du
             (Boolean(config.binaryOverrides.whisper) ||
                 Boolean(config.whisperModel) ||
                 (await nativeWhisperAvailable(config.whisperBin))));
-    if (!useNative)
-        return transcribeTransformers(mediaPath, config, onProgress, durationS);
+    if (!useNative) {
+        // Refuse rather than silently transcribing Chinese with an English model.
+        // The old fallback ran Xenova/whisper-base.en, which produced plausible-
+        // looking gibberish and no error — see ADR D7.
+        throw new VcmError('BINARY_MISSING', 'No native ASR engine is configured. Set VCM_WHISPER_BIN (and VCM_WHISPER_MODEL) instead of relying on the transformers fallback.');
+    }
+    // The engine is chosen by model format rather than by a new config knob: a .gguf
+    // is FunASR, anything else is whisper.cpp. That keeps config.js and the tool
+    // signature untouched while letting the two coexist.
     const modelPath = await ensureWhisperModel(config, onProgress);
     const wavPath = join(workDir, 'audio16k.wav');
     await toWav16k(mediaPath, wavPath, config);
-    const outBase = join(workDir, 'whisper-out');
-    await runWhisperCli(modelPath, wavPath, outBase, config, onProgress);
+    const outBase = join(workDir, 'asr-out');
+    if (modelPath.toLowerCase().endsWith('.gguf')) {
+        assertFunAsrModel(modelPath);
+        await runFunAsr({
+            binary: config.whisperBin,
+            modelPath,
+            wavPath,
+            vadPath: config.funasrVad,
+            outBase,
+            vadMaxSegMs: config.funasrVadMaxSegMs,
+            timeoutMs: WHISPER_TIMEOUT_MS,
+            onProgress: (pct) => onProgress?.(pct),
+        }).catch((err) => {
+            throw err instanceof VcmError ? err : new VcmError('ASR_FAILED', err instanceof Error ? err.message : String(err));
+        });
+    }
+    else {
+        await runWhisperCli(modelPath, wavPath, outBase, config, onProgress);
+    }
     try {
         return readFileSync(`${outBase}.vtt`, 'utf-8');
     }
     catch {
-        throw new VcmError('ASR_FAILED', 'whisper-cli finished but produced no VTT output.');
+        throw new VcmError('ASR_FAILED', `ASR finished but produced no VTT output at ${outBase}.vtt.`);
     }
 }
 //# sourceMappingURL=whisper.js.map
