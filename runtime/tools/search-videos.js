@@ -220,7 +220,20 @@ export function handler(deps) {
                     const [queryVec] = await embed.embedTexts([args.query], deps.config);
                     const hits = await embed.searchVectors(queryVec, perList * 4, deps.config, args.video_id);
                     const liveVideos = loadLiveVideoTitles(deps.db, hits);
-                    lists.push(filterLiveVectorHits(hits, new Set(liveVideos.keys()), perList).map((h) => ({
+                    // The vector route was not gated at all, so an unrelated but long query
+                    // could still arrive at rank 1: 143 segments of anime criticism answer
+                    // 'Python 的异步编程里怎么避免事件循环被阻塞' at squared-L2 0.955, under the
+                    // 1.0 cutoff, and it was fused as if it were an answer. A long sentence
+                    // carries enough shared sentence structure to score high on any topic.
+                    //
+                    // So a multi-term query must place at least one content word literally.
+                    // Single-term queries are exempt on purpose: '双标' is exactly the case
+                    // where the video says 两套标准 and never the word itself, and gating it
+                    // would delete the semantic route's only reason to exist.
+                    const vectorGate = contentTerms.length >= 2
+                        ? (h) => contentTerms.some((t) => (h.text ?? '').includes(t))
+                        : () => true;
+                    lists.push(filterLiveVectorHits(hits.filter(vectorGate), new Set(liveVideos.keys()), perList).map((h) => ({
                         key: h.id,
                         item: {
                             video_id: h.video_id,
