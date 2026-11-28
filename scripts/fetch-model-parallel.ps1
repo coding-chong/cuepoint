@@ -5,7 +5,7 @@
 param(
   [Parameter(Mandatory=$true)][string]$Name,
   [string]$Repo = 'ggerganov/whisper.cpp',
-  [string]$Dest = '<REPO>\models',
+  [string]$Dest = (Join-Path (Split-Path -Parent $PSScriptRoot) 'models'),
   [int]$Parts = 12,
   [int64]$Total = 0
 )

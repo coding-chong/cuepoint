@@ -2,7 +2,7 @@
 param(
   [Parameter(Mandatory=$true)][string]$Model,
   [Parameter(Mandatory=$true)][string]$Audio,
-  [string]$OutDir = '<REPO>\artifacts\asr-bench',
+  [string]$OutDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts\asr-bench'),
   [int]$Threads = 8,
   [string]$Label = 'run',
   [string]$Prompt = '',
@@ -10,7 +10,7 @@ param(
   [switch]$CarryPrompt
 )
 $ErrorActionPreference = 'Stop'
-$cli = '<REPO>\tools\bin\whisper-cli.exe'
+$cli = Join-Path (Split-Path -Parent $PSScriptRoot) 'tools\bin\whisper-cli.exe'
 if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
 $base = Join-Path $OutDir $Label
 
@@ -33,7 +33,7 @@ foreach ($a in $anchors) {
   if ($text -match [regex]::Escape($a)) { $hits += $a } else { $misses += $a }
 }
 
-$audioDur = [double](& '<REPO>\tools\bin\ffprobe.exe' -v error -show_entries format=duration -of csv=p=0 $Audio)
+$audioDur = [double](& (Join-Path (Split-Path -Parent $PSScriptRoot) 'tools\bin\ffprobe.exe') -v error -show_entries format=duration -of csv=p=0 $Audio)
 $wall = $sw.Elapsed.TotalSeconds
 $rtf = $wall / $audioDur
 
