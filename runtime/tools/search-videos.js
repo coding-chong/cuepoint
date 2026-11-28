@@ -59,6 +59,7 @@ export const outputSchema = {
         timestamp_seconds: z.number().nonnegative(),
         kind: z.enum(['speech', 'screen']),
         snippet: z.string(),
+        term_timestamp_seconds: z.number().nonnegative().nullable(),
         before: z.object({ timestamp_seconds: z.number().nonnegative(), text: z.string() }).nullable(),
         after: z.object({ timestamp_seconds: z.number().nonnegative(), text: z.string() }).nullable(),
     })),
@@ -97,6 +98,34 @@ function neighbour(db, videoId, startMs, side) {
             .prepare('SELECT start_ms, text FROM segments WHERE video_id = ? AND start_ms > ? ORDER BY start_ms ASC LIMIT 1')
             .get(videoId, startMs);
     return row ?? null;
+}
+
+/**
+ * Where inside its segment the matched word probably sits.
+ *
+ * A segment is up to 12 s of continuous speech and only its start is known, so peeking at the
+ * start answers a question the caller did not ask: the word may be eight seconds in, by which
+ * time the picture has changed. Distributing the offset by character count costs nothing and
+ * lands within a second or two, which is inside the same shot in most footage.
+ *
+ * Returns null rather than a guess when no content term appears verbatim: the transcript keeps
+ * spaces the query does not, so a miss here means the ratio is unknown, not that it is zero.
+ */
+function estimateTermTime(db, videoId, startMs, terms) {
+    // Located by (video, start) rather than by row id: the fused item does not always carry the id,
+    // and a silent null here would just look like 'no estimate available' forever.
+    const seg = db.prepare('SELECT start_ms, end_ms, text FROM segments WHERE video_id = ? AND start_ms = ?').get(videoId, startMs);
+    if (!seg)
+        return null;
+    const best = terms
+        .filter((t) => t.length > 1 && !isFunctionWord(t))
+        .map((t) => ({ t, at: seg.text.indexOf(t) }))
+        .filter((x) => x.at >= 0)
+        .sort((a, b) => b.t.length - a.t.length || a.at - b.at)[0];
+    if (!best)
+        return null;
+    const ratio = (best.at + best.t.length / 2) / Math.max(1, seg.text.length);
+    return Math.round(seg.start_ms + ratio * (seg.end_ms - seg.start_ms));
 }
 
 export function handler(deps) {
@@ -314,6 +343,7 @@ export function handler(deps) {
             // neighbour can promote or demote anything.
             const withContext = fused.map((f) => ({
                 f,
+                termMs: f.item.kind === 'speech' ? estimateTermTime(deps.db, f.item.video_id, f.item.ts_ms, route.terms) : null,
                 before: f.item.kind === 'speech' ? neighbour(deps.db, f.item.video_id, f.item.ts_ms, 'before') : null,
                 after: f.item.kind === 'speech' ? neighbour(deps.db, f.item.video_id, f.item.ts_ms, 'after') : null,
             }));
@@ -333,8 +363,9 @@ export function handler(deps) {
                 deps.cache.touchVideo(videoId);
             }
             const lines = [];
-            for (const { f, before, after } of withContext) {
-                lines.push(`${f.item.video_id} [${formatMs(f.item.ts_ms)}] (${f.item.kind}) ${f.item.title ?? ''} — ${f.item.display}`);
+            for (const { f, before, after, termMs } of withContext) {
+                const at = termMs === null ? '' : ` ≈${formatMs(termMs)}`;
+                lines.push(`${f.item.video_id} [${formatMs(f.item.ts_ms)}] (${f.item.kind}) ${f.item.title ?? ''}${at} — ${f.item.display}`);
                 // Labelled, because a neighbour is context and not a hit: without the label the
                 // caller cannot tell what actually matched, and citation would drift by one segment.
                 if (before)
@@ -349,12 +380,13 @@ export function handler(deps) {
                 structuredContent: {
                     query: args.query,
                     video_id: args.video_id ?? null,
-                    hits: withContext.map(({ f, before, after }) => ({
+                    hits: withContext.map(({ f, before, after, termMs }) => ({
                         video_id: f.item.video_id,
                         title: f.item.title,
                         timestamp_seconds: f.item.ts_ms / 1000,
                         kind: f.item.kind,
                         snippet: f.item.display,
+                        term_timestamp_seconds: termMs === null ? null : termMs / 1000,
                         // Neighbours are context for reading the hit, never additional hits.
                         before: before ? { timestamp_seconds: before.start_ms / 1000, text: clip(before.text) } : null,
                         after: after ? { timestamp_seconds: after.start_ms / 1000, text: clip(after.text) } : null,
