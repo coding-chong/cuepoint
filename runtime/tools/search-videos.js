@@ -112,19 +112,46 @@ export function handler(deps) {
             // covers the FTS path, which orders by rank and cannot express it in WHERE.
             // A row that only matches function words is the video saying 怎么 in an
             // unrelated sentence, not an answer to the question.
-            const contentTerms = route.required.filter((t) => t.length > 1 && !isFunctionWord(t));
-            const gateOnContent = (row) => {
+            // One gate, used by all three routes.
+            //
+            // It used to be one rule for the literal routes (any single content term) and
+            // none at all for the vector route. That split is what let a query about event
+            // loops through: 事件 occurs in this video, so a row matching only that word
+            // counted as an answer while five of the query's six content words were absent.
+            //
+            // The floor is a third of the content terms. Measured against eight genuine
+            // queries and four unrelated ones on the real 143-segment store, that line keeps
+            // every positive (the weakest places 1 of 3) and rejects every negative (the
+            // strongest places 1 of 6).
+            //
+            // Single-term queries are exempt: there is no ratio to demand, and requiring
+            // literal presence for them would delete the semantic route's purpose — the video
+            // that says 两套标准 and never 双标.
+            const contentTerms = route.required.filter((t) => t !== route.whole && t.length > 1 && !isFunctionWord(t));
+            const contentFloor = contentTerms.length >= 2 ? Math.ceil(contentTerms.length / 3) : 0;
+            const gateOnContent = (body) => {
+                const text = body ?? '';
+                // Nothing survived segmentation (露琪亚 becomes 露 + 琪 + 亚, all single
+                // characters, which are dropped as search terms). The verbatim query is then
+                // the only honest requirement; without this fallback the gate is vacuous and
+                // the single-character LIKE branch lets almost any row through.
                 if (contentTerms.length === 0)
+                    return text.includes(route.whole);
+                if (contentFloor === 0)
                     return true;
-                const body = row.body ?? '';
-                return contentTerms.some((t) => body.includes(t));
+                let matched = 0;
+                for (const term of contentTerms) {
+                    if (text.includes(term))
+                        matched++;
+                }
+                return matched >= contentFloor;
             };
             const collect = (target, rows) => {
                 for (const row of rows) {
                     const key = `${target === speech ? 'seg' : 'frame'}-${row.ref_id}`;
                     if (seen.has(key))
                         continue;
-                    if (!gateOnContent(row))
+                    if (!gateOnContent(row.body))
                         continue;
                     seen.add(key);
                     target.push({ ...row, key });
@@ -230,10 +257,7 @@ export function handler(deps) {
                     // Single-term queries are exempt on purpose: '双标' is exactly the case
                     // where the video says 两套标准 and never the word itself, and gating it
                     // would delete the semantic route's only reason to exist.
-                    const vectorGate = contentTerms.length >= 2
-                        ? (h) => contentTerms.some((t) => (h.text ?? '').includes(t))
-                        : () => true;
-                    lists.push(filterLiveVectorHits(hits.filter(vectorGate), new Set(liveVideos.keys()), perList).map((h) => ({
+                    lists.push(filterLiveVectorHits(hits.filter((h) => gateOnContent(h.text)), new Set(liveVideos.keys()), perList).map((h) => ({
                         key: h.id,
                         item: {
                             video_id: h.video_id,

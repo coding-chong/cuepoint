@@ -112,6 +112,24 @@ const checks = [
     why: 'Matching only 怎么 put 红烧肉怎么炖才软烂 at rank 1; RRF reads position, not score.',
     test: (s) => s.includes('gateOnContent') && s.includes('requireClause'),
   },
+  {
+    id: 'content-gate-demands-a-share-of-terms',
+    file: 'tools/search-videos.js',
+    why: 'One matched term out of six admitted an event-loop query because the video says 事件.',
+    test: (s) => /Math\.ceil\(contentTerms\.length \/ 3\)/.test(s),
+  },
+  {
+    id: 'vector-route-passes-the-same-gate',
+    file: 'tools/search-videos.js',
+    why: 'The vector hits were fused ungated; the short form of a query passed while the long one returned 3.',
+    test: (s) => /hits\.filter\(\(h\) => gateOnContent\(h\.text\)\)/.test(s),
+  },
+  {
+    id: 'empty-content-terms-fall-back-to-the-phrase',
+    file: 'tools/search-videos.js',
+    why: '露琪亚 becomes single characters, so a vacuous gate let the LIKE single-character branch through.',
+    test: (s) => /contentTerms\.length === 0\)[\s\S]{0,120}text\.includes\(route\.whole\)/.test(s),
+  },
 ];
 
 let failed = 0;
