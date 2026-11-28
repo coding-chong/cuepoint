@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveCacheDir, missingStoreMessage } from './helpers/cache-dir.mjs';
 
 /**
  * The semantic route must decline unrelated questions.
@@ -20,8 +21,9 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
 const ENTRY = join(ROOT, 'runtime', 'index.js');
-const REAL_CACHE = join(ROOT, 'cache');
-const HAS_INDEX = existsSync(join(REAL_CACHE, 'index.sqlite'));
+const CACHE = resolveCacheDir();
+const REAL_CACHE = CACHE.dir ?? join(ROOT, 'cache');
+const HAS_INDEX = CACHE.dir !== null;
 
 let child;
 const pending = new Map();
@@ -38,7 +40,8 @@ const call = (name, args) => send('tools/call', { name, arguments: args });
 const text = (res) => res?.result?.content?.[0]?.text ?? '';
 
 test('semantic search declines questions the video never addresses', async (t) => {
-  if (!HAS_INDEX) return t.skip('no ingested index');
+  if (!HAS_INDEX)
+        return t.skip(missingStoreMessage(CACHE));
   child = spawn(process.execPath, [ENTRY], {
     cwd: ROOT,
     env: { ...process.env, VCM_CACHE_DIR: REAL_CACHE },

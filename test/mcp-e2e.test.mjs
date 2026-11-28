@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveCacheDir, missingStoreMessage } from './helpers/cache-dir.mjs';
 
 /**
  * End-to-end test through a real MCP stdio process.
@@ -41,8 +42,9 @@ const ROOT = join(HERE, '..');
 const ENTRY = join(ROOT, 'runtime', 'index.js');
 // The real index. When it is absent these tests skip rather than pass, because a green suite
 // that exercised nothing is the exact failure this file exists to prevent.
-const REAL_CACHE = join(ROOT, 'cache');
-const HAS_INDEX = existsSync(join(REAL_CACHE, 'index.sqlite'));
+const CACHE = resolveCacheDir();
+const REAL_CACHE = CACHE.dir ?? join(ROOT, 'cache');
+const HAS_INDEX = CACHE.dir !== null;
 
 let child;
 const pending = new Map();
@@ -100,7 +102,7 @@ test('startup does not report an error on stderr', async () => {
 });
 
 test('search does not silently degrade to literal-only matching', async (t) => {
-  if (!HAS_INDEX) return t.skip('no ingested index at ' + REAL_CACHE);
+  if (!HAS_INDEX) return t.skip(missingStoreMessage(CACHE));
   const body = text(await call('search_videos', { query: '角色塑造', limit: 3 }));
   assert.ok(
     !body.includes('semantic search unavailable'),
@@ -109,7 +111,7 @@ test('search does not silently degrade to literal-only matching', async (t) => {
 });
 
 test('a semantic query still reaches the store after eject', async (t) => {
-  if (!HAS_INDEX) return t.skip('no ingested index at ' + REAL_CACHE);
+  if (!HAS_INDEX) return t.skip(missingStoreMessage(CACHE));
   // Zero literal overlap with the stored transcript on purpose: literal matching cannot fake it.
   const body = text(await call('search_videos', { query: '这个作者有没有双标', limit: 2 }));
   assert.ok(body.length > 0, 'empty response');
