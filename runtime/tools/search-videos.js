@@ -59,6 +59,8 @@ export const outputSchema = {
         timestamp_seconds: z.number().nonnegative(),
         kind: z.enum(['speech', 'screen']),
         snippet: z.string(),
+        before: z.object({ timestamp_seconds: z.number().nonnegative(), text: z.string() }).nullable(),
+        after: z.object({ timestamp_seconds: z.number().nonnegative(), text: z.string() }).nullable(),
     })),
     semantic_search: z.object({ available: z.boolean(), note: z.string().nullable() }),
 };
@@ -75,6 +77,28 @@ export function loadLiveVideoTitles(db, hits) {
         .all(...candidateIds);
     return new Map(rows.map((row) => [row.id, row.title]));
 }
+/** Trim to a readable length without cutting mid-sentence on the common short case. */
+function clip(text) {
+    return text.length > 160 ? `${text.slice(0, 160)}…` : text;
+}
+
+/**
+ * The segment immediately before or after this one, by start time.
+ *
+ * Ordered by start_ms rather than by row id: segments can be re-ingested, and an id-ordered
+ * neighbour would then be a segment from a different part of the recording.
+ */
+function neighbour(db, videoId, startMs, side) {
+    const row = side === 'before'
+        ? db
+            .prepare('SELECT start_ms, text FROM segments WHERE video_id = ? AND start_ms < ? ORDER BY start_ms DESC LIMIT 1')
+            .get(videoId, startMs)
+        : db
+            .prepare('SELECT start_ms, text FROM segments WHERE video_id = ? AND start_ms > ? ORDER BY start_ms ASC LIMIT 1')
+            .get(videoId, startMs);
+    return row ?? null;
+}
+
 export function handler(deps) {
     return async (args) => {
         try {
@@ -283,6 +307,16 @@ export function handler(deps) {
                 semanticNote = `Note: semantic search unavailable (${err instanceof Error ? err.message.slice(0, 150) : err}); showing full-text matches only.`;
             }
             const fused = rrfFuse(lists, limit);
+            // A hit is one ASR segment, but speech does not respect segment boundaries: the
+            // subject lands in one segment and the action in the next, so a question about what
+            // she refused can match neither. Widening after fusion fixes that without touching
+            // ranking — the scores and the order are already decided by this point, so no
+            // neighbour can promote or demote anything.
+            const withContext = fused.map((f) => ({
+                f,
+                before: f.item.kind === 'speech' ? neighbour(deps.db, f.item.video_id, f.item.ts_ms, 'before') : null,
+                after: f.item.kind === 'speech' ? neighbour(deps.db, f.item.video_id, f.item.ts_ms, 'after') : null,
+            }));
             if (fused.length === 0) {
                 const text = `No matches for "${args.query}"${args.video_id ? ` in ${args.video_id}` : ''}. Only ingested videos are searchable (speech needs captions or whisper, screen text needs visual indexing) — check list_videos.${semanticNote ? `\n${semanticNote}` : ''}`;
                 return {
@@ -298,7 +332,16 @@ export function handler(deps) {
             for (const videoId of new Set(fused.map((hit) => hit.item.video_id))) {
                 deps.cache.touchVideo(videoId);
             }
-            const lines = fused.map((f) => `${f.item.video_id} [${formatMs(f.item.ts_ms)}] (${f.item.kind}) ${f.item.title ?? ''} — ${f.item.display}`);
+            const lines = [];
+            for (const { f, before, after } of withContext) {
+                lines.push(`${f.item.video_id} [${formatMs(f.item.ts_ms)}] (${f.item.kind}) ${f.item.title ?? ''} — ${f.item.display}`);
+                // Labelled, because a neighbour is context and not a hit: without the label the
+                // caller cannot tell what actually matched, and citation would drift by one segment.
+                if (before)
+                    lines.push(`    [上文 ${formatMs(before.start_ms)}] ${clip(before.text)}`);
+                if (after)
+                    lines.push(`    [下文 ${formatMs(after.start_ms)}] ${clip(after.text)}`);
+            }
             if (semanticNote)
                 lines.push(semanticNote);
             return {
@@ -306,12 +349,15 @@ export function handler(deps) {
                 structuredContent: {
                     query: args.query,
                     video_id: args.video_id ?? null,
-                    hits: fused.map((f) => ({
+                    hits: withContext.map(({ f, before, after }) => ({
                         video_id: f.item.video_id,
                         title: f.item.title,
                         timestamp_seconds: f.item.ts_ms / 1000,
                         kind: f.item.kind,
                         snippet: f.item.display,
+                        // Neighbours are context for reading the hit, never additional hits.
+                        before: before ? { timestamp_seconds: before.start_ms / 1000, text: clip(before.text) } : null,
+                        after: after ? { timestamp_seconds: after.start_ms / 1000, text: clip(after.text) } : null,
                     })),
                     semantic_search: { available: semanticAvailable, note: semanticNote },
                 },
