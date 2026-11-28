@@ -137,6 +137,18 @@ const checks = [
     test: (s) => /gateLiteral[\s\S]{0,900}contentTerms\.length === 0\)[\s\S]{0,160}text\.includes\(route\.whole\)/.test(s),
   },
   {
+    id: 'context-neighbours-are-labelled',
+    file: 'tools/search-videos.js',
+    why: 'An unlabelled neighbour is indistinguishable from a hit, and the caller cites one segment off.',
+    test: (s) => s.includes('[上文 ') && s.includes('[下文 '),
+  },
+  {
+    id: 'context-expansion-follows-fusion',
+    file: 'tools/search-videos.js',
+    why: 'Widening before fusion would let a neighbour compete for rank, which is a different feature.',
+    test: (s) => s.indexOf('rrfFuse(lists, limit)') < s.indexOf('const withContext = fused.map'),
+  },
+  {
     id: 'contact-sheet-is-declared-a-fallback',
     file: 'tools/sample-frames.js',
     why: 'A sheet is expensive and coarse; without the constraint the caller sweeps instead of searching.',
