@@ -13,8 +13,12 @@ import { resolveCacheDir, missingStoreMessage } from './helpers/cache-dir.mjs';
  * store, 14 of these 20 leak through: the gate asks whether the query's words appear, and they
  * do. It was never asking whether the passage is about the same subject.
  *
- * The ceiling below is what the code does today, not what it should do. It is frozen so the gap
- * cannot widen unnoticed, and so that closing it is a visible, deliberate change to this number.
+ * The ceiling is accepted, not pending — see D33. The caller reads every passage before using
+ * it, so a wrong passage costs a paragraph it discards, while a missing one makes it conclude
+ * the video does not cover the topic. For one video and an LLM caller, that trade runs toward
+ * recall. Tightening the gate to suppress these fourteen broke 女主为什么让人烦 once already.
+ *
+ * If this number rises, the change that raised it is the one to inspect.
  */
 const TRAPS = [
     "手游里角色数值怎么平衡",
@@ -49,7 +53,7 @@ const CURRENTLY_CLEAN = [
     "男主角演员表"
 ];
 
-const MEASURED_CEILING = 14;
+const ACCEPTED_CEILING = 14;
 
 const resolved = resolveCacheDir();
 const ENTRY = join(import.meta.dirname, '..', 'runtime', 'index.js');
@@ -81,7 +85,7 @@ function start(cacheDir) {
   return { child, call };
 }
 
-test('topical traps leak at a known, frozen rate', async (t) => {
+test('topical traps leak at the accepted rate (D33)', async (t) => {
   if (!resolved.dir) return t.skip(missingStoreMessage(resolved));
   const { child, call } = start(resolved.dir);
   try {
@@ -93,7 +97,7 @@ test('topical traps leak at a known, frozen rate', async (t) => {
       const n = res.result?.structuredContent?.hits?.length ?? 0;
       if (n > 0) leaked.push({ q, n });
     }
-    assert.ok(leaked.length <= MEASURED_CEILING, `traps leaked: ${leaked.length} > ceiling ${MEASURED_CEILING}\n` + leaked.map((l) => `  ${l.n}  ${l.q}`).join('\n'));
+    assert.ok(leaked.length <= ACCEPTED_CEILING, `traps leaked: ${leaked.length} > ceiling ${ACCEPTED_CEILING}\n` + leaked.map((l) => `  ${l.n}  ${l.q}`).join('\n'));
     // The gate must still be doing something: these six are the ones it stops.
     for (const q of CURRENTLY_CLEAN) {
       assert.equal(leaked.some((l) => l.q === q), false, `regression: the gate no longer stops "${q}"`);
