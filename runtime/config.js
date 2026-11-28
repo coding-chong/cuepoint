@@ -82,7 +82,10 @@ export function loadConfig(env = process.env) {
         // VAD only decides where speech is, not how long a segment ends up: measured
         // across 3 s to 30 s, mergeCues re-splits to the same shape regardless. A large
         // value therefore costs nothing and avoids cutting mid-phrase.
-        funasrVadMaxSegMs: num(env.VCM_FUNASR_VAD_MAXSEG, 30000),
+        // 30 s produced segments of 64-200 characters with a p90 of exactly the ceiling, i.e. long
+    // unbroken monologues. VAD prefers to cut at silence, so lowering the ceiling only affects the
+    // stretches that never pause — 12 s keeps those under ~70 characters without cutting mid-clause.
+    funasrVadMaxSegMs: num(env.VCM_FUNASR_VAD_MAXSEG, 12000),
         asrModel,
         asrRevision: env.VCM_ASR_REVISION ??
             (asrModel === 'Xenova/whisper-base.en' ? '95bf40a508535962c6483ead40270b2e32267508' : 'main'),
