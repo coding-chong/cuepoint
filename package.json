@@ -25,7 +25,8 @@
     "tools:fetch": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-ffmpeg-win.ps1",
     "tools:verify": "node scripts/verify-toolchain.mjs",
     "runtime:install": "npm --prefix runtime install --no-audit --no-fund",
-    "runtime:check": "node scripts/check-runtime.mjs"
+    "runtime:check": "node scripts/check-runtime.mjs",
+    "store:check": "node scripts/check-alignment.mjs"
   },
   "license": "MIT"
 }
