@@ -51,12 +51,17 @@ test('the real store is aligned', async (t) => {
   const { fileURLToPath } = await import('node:url');
   const { execFileSync } = await import('node:child_process');
   const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-  if (!existsSync(join(root, 'cache', 'index.sqlite'))) return t.skip('no ingested store');
+  // The store no longer lives in the checkout, so the old join(root,'cache') silently
+  // skipped this test the moment the data moved.
+  const { resolveCacheDir, missingStoreMessage } = await import('./helpers/cache-dir.mjs');
+  const resolved = resolveCacheDir();
+  if (!resolved.dir) return t.skip(missingStoreMessage(resolved));
   // Runs the checker, which exits non-zero on drift. Counting rows would not catch a
   // same-size crossed pair, so this asserts on ids rather than counts.
   assert.doesNotThrow(() => {
     execFileSync(process.execPath, [join(root, 'scripts', 'check-alignment.mjs')], {
       cwd: root,
+      env: { ...process.env, VCM_CACHE_DIR: resolved.dir },
       stdio: 'pipe',
       timeout: 120000,
     });

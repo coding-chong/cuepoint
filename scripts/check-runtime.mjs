@@ -136,6 +136,12 @@ const checks = [
     why: '露琪亚 becomes single characters, so a vacuous literal gate let the LIKE single-character branch through.',
     test: (s) => /gateLiteral[\s\S]{0,900}contentTerms\.length === 0\)[\s\S]{0,160}text\.includes\(route\.whole\)/.test(s),
   },
+  {
+    id: 'no-data-inside-the-checkout',
+    file: 'index.js',
+    why: 'Moving the checkout broke 69 frames; data belongs in CUEPOINT_DATA_DIR, not in a git clone.',
+    test: () => !['cache', 'models', 'artifacts'].some((d) => existsSync(join(ROOT, d))),
+  },
 ];
 
 let failed = 0;

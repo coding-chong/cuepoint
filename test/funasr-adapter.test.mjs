@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
+import { resolveDataRoot } from './helpers/cache-dir.mjs';
 
 import {
   srtToVtt,
@@ -90,11 +91,15 @@ test('a missing binary rejects as a missing binary, not a generic failure', asyn
 // happened to live in, so moving the checkout silently turned the integration test into a
 // skip. A test that disables itself when the code moves is not testing the code.
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const BIN = join(ROOT, 'artifacts/funasr-avx2/llama-funasr-paraformer.exe');
-const MODEL = join(ROOT, 'models/funasr/paraformer-q8.gguf');
-const VAD = join(ROOT, 'models/funasr/fsmn-vad.gguf');
-const WAV = join(ROOT, 'artifacts/asr-bench/real/py_p02_16k.wav');
-const HAVE = [BIN, MODEL, VAD, WAV].every((p) => existsSync(p));
+// The models and the fetched binaries moved out of the checkout with the store, so deriving
+// them from ROOT turned this integration test back into a skip — the same disease the comment
+// above describes, one move later.
+const DATA = resolveDataRoot();
+const BIN = DATA.dir ? join(DATA.dir, 'artifacts/funasr-avx2/llama-funasr-paraformer.exe') : '';
+const MODEL = DATA.dir ? join(DATA.dir, 'models/funasr/paraformer-q8.gguf') : '';
+const VAD = DATA.dir ? join(DATA.dir, 'models/funasr/fsmn-vad.gguf') : '';
+const WAV = DATA.dir ? join(DATA.dir, 'artifacts/asr-bench/real/py_p02_16k.wav') : '';
+const HAVE = !!DATA.dir && [BIN, MODEL, VAD, WAV].every((p) => existsSync(p));
 
 test('real FunASR run writes a WebVTT the parser accepts', { skip: !HAVE && 'FunASR binaries/models not present' }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'funasr-real-'));

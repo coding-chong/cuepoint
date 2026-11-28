@@ -47,11 +47,19 @@ async function main() {
   const Database = requireFromRuntime('better-sqlite3');
   const lancedb = await import(pathToFileURL(requireFromRuntime.resolve('@lancedb/lancedb')).href);
   const { loadConfig } = await import('../runtime/config.js');
-  // The default cache is under the user profile; this repo's store lives in cache/. Prefer
-  // VCM_CACHE_DIR when set, otherwise use the repo cache when it exists.
-  const repoCache = join(ROOT, 'cache');
-  if (!process.env.VCM_CACHE_DIR && existsSync(join(repoCache, 'index.sqlite'))) {
-    process.env.VCM_CACHE_DIR = repoCache;
+  // VCM_CACHE_DIR wins when set. Otherwise try the documented data root before the old
+  // in-checkout location, because the store no longer lives in the repo — and a silent
+  // fallback to an empty directory would report a perfectly aligned empty store.
+  if (!process.env.VCM_CACHE_DIR) {
+    const candidates = [
+      join(process.env.CUEPOINT_DATA_DIR ?? '<DATA_DIR>', 'cache'),
+      join(ROOT, 'cache'),
+    ];
+    const found = candidates.find((d) => existsSync(join(d, 'index.sqlite')));
+    if (found)
+      process.env.VCM_CACHE_DIR = found;
+    else
+      throw new Error('no index.sqlite in any of:\n' + candidates.map((p) => '  ' + p).join('\n'));
   }
   const config = loadConfig();
 

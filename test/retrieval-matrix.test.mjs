@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import { resolveCacheDir, missingStoreMessage } from './helpers/cache-dir.mjs';
 
 /**
  * The retrieval matrix, against the real store.
@@ -25,8 +26,9 @@ import { spawn } from 'node:child_process';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ENTRY = join(ROOT, 'runtime', 'index.js');
-const CACHE = join(ROOT, 'cache');
-const HAS_INDEX = existsSync(join(CACHE, 'index.sqlite'));
+const resolved = resolveCacheDir();
+const CACHE = resolved.dir ?? join(ROOT, 'cache');
+const HAS_INDEX = resolved.dir !== null;
 
 const NEGATIVE = [
   '红烧肉怎么炖才软烂',
@@ -100,7 +102,7 @@ function start(cacheDir) {
 
 test('the retrieval matrix holds', async (t) => {
   if (!HAS_INDEX)
-    return t.skip('no ingested index at ' + CACHE);
+    return t.skip(missingStoreMessage(resolved));
   const { child, send } = start(CACHE);
   try {
     await send('initialize', {
