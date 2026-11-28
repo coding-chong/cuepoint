@@ -41,6 +41,15 @@ const NEGATIVE = [
 ];
 
 const POSITIVE = [
+  // Paraphrase: shares no literal content term with the transcript, and returned nothing
+  // until the vector route stopped being held to the literal route's rule. Its best passage
+  // is at squared-L2 0.754 — a genuine answer destroyed by a gate written for another
+  // route's failure mode.
+  '女主为什么让人烦',
+  '主角的性格缺陷',
+  '女主角有什么毛病',
+  '作者是不是两边都说好话',
+  '人物写得扁',
   '少年漫的女角色有什么通病',
   '角色塑造',
   '女角色',
