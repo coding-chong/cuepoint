@@ -23,6 +23,7 @@ export const inputSchema = {
     end: z.union([z.string(), z.number()]).optional().describe('Range end. Default: end of video.'),
     count: z.number().int().min(1).max(12).optional().describe('Cells to sample (default 12, max 12).'),
     cell_width: z.number().int().min(160).max(640).optional().describe('Width of each cell in pixels (default 320).'),
+    cols: z.number().int().min(1).max(4).optional().describe('Cells across (default 4, or the count when smaller). Use 2 for a 2x2 grid inside one short range, where each cell can then be 640 px and burned-in subtitles stay readable.'),
 };
 export const outputSchema = {
     video_id: z.string(),
@@ -48,8 +49,8 @@ export function sampleTimes(startMs, endMs, count) {
 }
 
 /** Grid geometry, clamped so the whole sheet stays under the size a vision model downsamples at. */
-export function gridFor(count, cellWidth) {
-    const cols = Math.min(4, count);
+export function gridFor(count, cellWidth, requestedCols) {
+    const cols = Math.max(1, Math.min(requestedCols ?? 4, 4, count));
     const rows = Math.ceil(count / cols);
     const width = Math.min(1920, cols * cellWidth);
     return { cols, rows, width };
@@ -89,8 +90,11 @@ export function handler(deps, io = {}) {
             }
             const count = args.count ?? 12;
             const cellWidth = args.cell_width ?? 320;
-            const times = sampleTimes(startMs, endMs, count);
-            const grid = gridFor(count, cellWidth);
+            // The last sample can land exactly on the final frame or past it, where seek finds
+            // nothing and ffmpeg errors — which killed the whole sheet on the default range.
+            const safeEnd = Math.max(startMs, endMs - 500);
+            const times = sampleTimes(startMs, Math.min(endMs, safeEnd), count);
+            const grid = gridFor(count, cellWidth, args.cols);
             // Prefer the recording: -ss before -i seeks instead of decoding, which is the difference
             // between a second and a minute on a 30-minute video.
             const sourcePath = typeof row.source_url === 'string' && /^[A-Za-z]:[\\/]|^\//.test(row.source_url) ? row.source_url : null;
@@ -105,9 +109,16 @@ export function handler(deps, io = {}) {
                     ? `,drawtext=fontfile='${font.replace(/\\/g, '/').replace(/:/g, '\\:')}':text='${label}':x=6:y=6:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.6`
                     : '';
                 if (useVideo) {
-                    await exec(deps.config.ffmpegBin, ['-hide_banner', '-loglevel', 'error', '-ss', String(times[i] / 1000), '-i', sourcePath, '-frames:v', '1', '-vf', `scale=${cellWidth}:-1${draw}`, '-q:v', '4', '-y', dest], { timeout: 60000 });
+                    try {
+                        await exec(deps.config.ffmpegBin, ['-hide_banner', '-loglevel', 'error', '-ss', String(times[i] / 1000), '-i', sourcePath, '-frames:v', '1', '-vf', `scale=${cellWidth}:-1${draw}`, '-q:v', '4', '-y', dest], { timeout: 60000 });
+                        continue;
+                    }
+                    catch {
+                        // A seek that lands past the last frame, or a corrupt stretch, must not cost
+                        // the caller the other eleven. Fall through to the stored keyframe.
+                    }
                 }
-                else {
+                {
                     // No recording on disk: fall back to the keyframes that were extracted at ingest.
                     const frame = nearestFrame(deps.db, row.id, times[i]);
                     await exec(deps.config.ffmpegBin, ['-hide_banner', '-loglevel', 'error', '-i', resolveFramePath(deps.config, frame.path), '-frames:v', '1', '-vf', `scale=${cellWidth}:-1${draw}`, '-q:v', '4', '-y', dest], { timeout: 60000 });

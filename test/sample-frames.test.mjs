@@ -38,4 +38,8 @@ test('the grid stays readable: at most 4 across and 1920 px wide', () => {
   // A request for wide cells is clamped instead of producing a sheet the model will downscale.
   assert.equal(gridFor(12, 640).width, 1920);
   assert.deepEqual(gridFor(1, 320), { cols: 1, rows: 1, width: 320 });
+  // A 2x2 grid exists so four cells inside one 12-second segment can each be 640 px wide,
+  // which is what keeps burned-in subtitles readable.
+  assert.deepEqual(gridFor(4, 640, 2), { cols: 2, rows: 2, width: 1280 });
+  assert.deepEqual(gridFor(4, 320, 9), { cols: 4, rows: 1, width: 1280 });
 });
