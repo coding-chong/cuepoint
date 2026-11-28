@@ -137,6 +137,24 @@ const checks = [
     test: (s) => /gateLiteral[\s\S]{0,900}contentTerms\.length === 0\)[\s\S]{0,160}text\.includes\(route\.whole\)/.test(s),
   },
   {
+    id: 'contact-sheet-is-declared-a-fallback',
+    file: 'tools/sample-frames.js',
+    why: 'A sheet is expensive and coarse; without the constraint the caller sweeps instead of searching.',
+    test: (s) => s.includes('FALLBACK for visual localisation only') && s.includes('do not call this before reading the transcript'),
+  },
+  {
+    id: 'contact-sheet-stamps-each-cell',
+    file: 'tools/sample-frames.js',
+    why: 'Models miscount grid rows and columns, so the timestamp has to be on the cell, not in a list.',
+    test: (s) => s.includes('drawtext=') && s.includes('fontfile='),
+  },
+  {
+    id: 'contact-sheet-seeks-before-input',
+    file: 'tools/sample-frames.js',
+    why: 'Seeking after -i decodes from the start; on a 30-minute video that is the difference between a second and a minute per cell.',
+    test: (s) => /'-ss', String\(times\[i\] \/ 1000\), '-i'/.test(s),
+  },
+  {
     id: 'no-data-inside-the-checkout',
     file: 'index.js',
     why: 'Moving the checkout broke 69 frames; data belongs in CUEPOINT_DATA_DIR, not in a git clone.',
