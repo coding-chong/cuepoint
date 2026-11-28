@@ -1,7 +1,7 @@
 # Synthesize a Chinese technical speech clip with a known anchor-word list,
 # so ASR accuracy can be scored by exact recall rather than by reading vibes.
 param(
-  [string]$OutDir = 'D:\work\labs\cuepoint\artifacts\asr-bench',
+  [string]$OutDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts\asr-bench'),
   [string]$Voice = 'Microsoft Huihui Desktop',
   [int]$Rate = -1
 )
@@ -44,12 +44,12 @@ $syn.Dispose()
 'wav: ' + [math]::Round((Get-Item $wav).Length/1MB,2) + ' MB'
 
 # 16 kHz mono, the format whisper expects and vcm's toWav16k produces.
-$ff = 'D:\work\labs\cuepoint\tools\bin\ffmpeg.exe'
+$ff = Join-Path (Split-Path -Parent $PSScriptRoot) 'tools\bin\ffmpeg.exe'
 $wav16 = Join-Path $OutDir 'clip_zh_tech_16k.wav'
 & $ff -hide_banner -loglevel error -y -i $wav -vn -ar 16000 -ac 1 -c:a pcm_s16le $wav16
 '16k: ' + [math]::Round((Get-Item $wav16).Length/1MB,2) + ' MB'
 
-$dur = & 'D:\work\labs\cuepoint\tools\bin\ffprobe.exe' -v error -show_entries format=duration -of csv=p=0 $wav16
+$dur = & (Join-Path (Split-Path -Parent $PSScriptRoot) 'tools\bin\ffprobe.exe') -v error -show_entries format=duration -of csv=p=0 $wav16
 'duration: ' + $dur + ' s'
 
 $anchor -join ',' | Set-Content (Join-Path $OutDir 'anchors.txt') -Encoding utf8

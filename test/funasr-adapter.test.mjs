@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 
 import {
@@ -85,10 +86,14 @@ test('a missing binary rejects as a missing binary, not a generic failure', asyn
 
 // --- integration, against the real binary when this machine has it ---
 
-const BIN = 'D:/work/labs/cuepoint/artifacts/funasr-avx2/llama-funasr-paraformer.exe';
-const MODEL = 'D:/work/labs/cuepoint/models/funasr/paraformer-q8.gguf';
-const VAD = 'D:/work/labs/cuepoint/models/funasr/fsmn-vad.gguf';
-const WAV = 'D:/work/labs/cuepoint/artifacts/asr-bench/real/py_p02_16k.wav';
+// Relative to the repo, not absolute: these were pinned to the directory the project
+// happened to live in, so moving the checkout silently turned the integration test into a
+// skip. A test that disables itself when the code moves is not testing the code.
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const BIN = join(ROOT, 'artifacts/funasr-avx2/llama-funasr-paraformer.exe');
+const MODEL = join(ROOT, 'models/funasr/paraformer-q8.gguf');
+const VAD = join(ROOT, 'models/funasr/fsmn-vad.gguf');
+const WAV = join(ROOT, 'artifacts/asr-bench/real/py_p02_16k.wav');
 const HAVE = [BIN, MODEL, VAD, WAV].every((p) => existsSync(p));
 
 test('real FunASR run writes a WebVTT the parser accepts', { skip: !HAVE && 'FunASR binaries/models not present' }, async () => {
