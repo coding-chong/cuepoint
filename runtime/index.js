@@ -24,6 +24,7 @@ import * as listVideos from './tools/list-videos.js';
 import * as peekFrame from './tools/peek-frame.js';
 import * as pruneCache from './tools/prune-cache.js';
 import * as repairEmbeddings from './tools/repair-embeddings.js';
+import * as sampleFrames from './tools/sample-frames.js';
 import * as searchVideos from './tools/search-videos.js';
 import { SERVER_NAME, VERSION } from './version.js';
 export function buildServer(deps) {
@@ -36,6 +37,7 @@ export function buildServer(deps) {
         searchVideos,
         peekFrame,
         cropRegion,
+        sampleFrames,
         listVideos,
         deleteVideo,
         pruneCache,
