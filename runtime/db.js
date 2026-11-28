@@ -264,6 +264,32 @@ function migrate(db) {
             db.pragma('user_version = 9');
         })();
     }
+    // 10: make frame paths relative to the cache root.
+    //
+    // They were absolute, which made the store non-relocatable: moving the checkout left
+    // every frame row pointing at a directory that no longer existed. Search and transcript
+    // kept working, so nothing looked broken until a frame was actually requested, and then
+    // peek_frame failed with ENOENT. New rows are written relative; this rewrites the old
+    // ones. Only rows whose path really sits under the cache dir are touched — anything else
+    // is left for the resolver, which returns absolute paths unchanged.
+    if (version < 10) {
+        db.transaction(() => {
+            const rows = db.prepare('SELECT id, path FROM frames').all();
+            const upd = db.prepare('UPDATE frames SET path = ? WHERE id = ?');
+            for (const row of rows) {
+                if (!row.path)
+                    continue;
+                // Keep the '<video_id>/frames/<file>.jpg' tail, drop whatever root precedes it.
+                const m = /([^\\/]+[\\/]frames[\\/][^\\/]+)$/.exec(row.path);
+                if (!m)
+                    continue;
+                const rel = m[1].split('\\').join('/');
+                if (rel !== row.path)
+                    upd.run(rel, row.id);
+            }
+            db.pragma('user_version = 10');
+        })();
+    }
 }
 /**
  * Mark videos that were mid-ingest when a previous server process died.

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { toToolError } from '../errors.js';
-import { reencodeFrame } from '../pipeline/frames.js';
+import { reencodeFrame, resolveFramePath } from '../pipeline/frames.js';
 import { formatMs, parseTimestamp } from '../utils/time.js';
 import { frameOcrBlocks, getVideoRow, imageContent, ingestStateNote, nearestFrame, } from './shared.js';
 export const name = 'peek_frame';
@@ -66,7 +66,7 @@ export function handler(deps) {
                     // Unique name: concurrent peeks of the same frame must not collide.
                     const tmpPath = join(tmpdir(), `vcm-peek-${process.pid}-${++tmpCounter}.jpg`);
                     try {
-                        await reencodeFrame(frame.path, tmpPath, PEEK_WIDTH, deps.config);
+                        await reencodeFrame(resolveFramePath(deps.config, frame.path), tmpPath, PEEK_WIDTH, deps.config);
                         content.push(imageContent(readFileSync(tmpPath).toString('base64')));
                     }
                     finally {
@@ -74,7 +74,7 @@ export function handler(deps) {
                     }
                 }
                 else {
-                    content.push(imageContent(readFileSync(frame.path).toString('base64')));
+                    content.push(imageContent(readFileSync(resolveFramePath(deps.config, frame.path)).toString('base64')));
                 }
             }
             content.push({ type: 'text', text: lines.join('\n') });

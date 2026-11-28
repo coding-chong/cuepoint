@@ -10,7 +10,7 @@
  */
 import { execFile } from 'node:child_process';
 import { mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { VcmError } from '../errors.js';
 const execFileAsync = promisify(execFile);
@@ -75,6 +75,22 @@ async function runFfmpeg(args, config, timeoutMs) {
         throw new VcmError('VISUAL_FAILED', 'FFmpeg could not extract frames from this media. The file may be corrupt or use an unsupported codec; run video-context-mcp doctor and retry.');
     }
 }
+/**
+ * Turn a stored frame path into one on disk.
+ *
+ * Rows written before this was relative hold an absolute path from whatever machine and
+ * directory produced them. Those are returned unchanged rather than re-rooted, because a
+ * wrong guess would silently serve the wrong image; callers surface ENOENT instead, which
+ * is what a missing frame actually is.
+ */
+export function resolveFramePath(config, storedPath) {
+    if (!storedPath)
+        return storedPath;
+    if (isAbsolute(storedPath))
+        return storedPath;
+    return join(config.cacheDir, storedPath);
+}
+
 async function extractPass(videoPath, outDir, vf, prefix, maxOutputFrames, config) {
     const args = [
         '-hide_banner',
@@ -149,7 +165,11 @@ export async function extractFrames(videoPath, videoDir, config, durationS) {
             tsMs: f.tsMs,
             width: f.width,
             height: f.height,
-            path: join(framesDir, finalName),
+            // Relative to the cache root, not absolute. The absolute form made the whole
+            // store non-relocatable: moving the checkout left 69 frame rows pointing at a
+            // directory that no longer existed, and peek_frame failed with ENOENT while
+            // search and transcript kept working. Resolved via resolveFramePath().
+            path: relative(config.cacheDir, join(framesDir, finalName)),
         });
     }
     for (const file of readdirSync(stagingDir)) {
