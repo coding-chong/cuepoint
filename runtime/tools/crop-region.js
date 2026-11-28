@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { VcmError, toToolError } from '../errors.js';
-import { cropFrame } from '../pipeline/frames.js';
+import { cropFrame, resolveFramePath } from '../pipeline/frames.js';
 import { formatMs, parseTimestamp } from '../utils/time.js';
 import { frameOcrBlocks, getVideoRow, imageContent, ingestStateNote, nearestFrame, } from './shared.js';
 export const name = 'crop_region';
@@ -49,7 +49,7 @@ export function handler(deps) {
             const tmpPath = join(tmpdir(), `vcm-crop-${process.pid}-${++tmpCounter}.jpg`);
             let base64;
             try {
-                await cropFrame(frame.path, tmpPath, frame.width, frame.height, [x0, y0, x1, y1], deps.config);
+                await cropFrame(resolveFramePath(deps.config, frame.path), tmpPath, frame.width, frame.height, [x0, y0, x1, y1], deps.config);
                 base64 = readFileSync(tmpPath).toString('base64');
             }
             finally {
