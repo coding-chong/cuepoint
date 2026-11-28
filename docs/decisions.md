@@ -1178,3 +1178,97 @@ Deleted via `delete_video`, which clears vectors as well as rows. Verified after
 segments, 0 orphan frames, 143 vectors before and after. Frame extraction and OCR remain covered
 by the notes in D-adjacent records and by the tests, which do not depend on stored probes.
 
+---
+
+## D33 — Retrieval is biased toward recall, on purpose
+
+A review asked whether the content gate is the right instrument. Measuring it found a class of
+failure the existing matrix could not see: twenty trap queries built from this corpus's own
+high-frequency words — 角色, 剧情, 男性, 女性, 作品 — asking about something else entirely.
+Fourteen of twenty leak, returning up to five passages each. `手游里角色数值怎么平衡` should
+match nothing here and matches five.
+
+The gate asks whether the query's words appear. It has never asked whether the passage is about
+the same subject, and no arrangement of lexical evidence will answer that question. Cosine does
+not either: how characters are balanced in a game is close in vector space to how characters are
+written.
+
+**The decision is to leave it.** The caller is a language model that reads every returned passage
+before using it. A false positive costs one paragraph it discards on sight. A false negative
+costs far more: the caller concludes the video does not discuss the topic and stops looking. For
+this combination — one video, an LLM caller — a wrong passage is cheap and a missing one is not.
+
+Tightening the gate to suppress these fourteen was tried once already, in `190f638`'s
+predecessor: one shared gate, and `女主为什么让人烦` went to zero hits while its best passage sat
+at squared-L2 0.754. That is the trade being refused.
+
+A cross-encoder reranker would separate the traps properly and was rejected for now: 100 MB, a
+new model to keep current, and a new way for retrieval to fail quietly — against a caller that
+already discards the bad passages itself.
+
+`test/topical-traps.test.mjs` freezes the count at 14 and asserts the six the gate does stop stay
+stopped. The number is a record of current behaviour, not a target. If it ever rises, the change
+that raised it is the one to look at.
+
+---
+
+## D34 — Data lives outside the checkout
+
+The checkout moved once, from `<REPO>` to `<REPO>`, and
+`peek_frame` began throwing ENOENT on 69 frames because `frames.path` held absolute paths. That
+was repaired by storing relative paths and adding a migration. The cause stayed: the store, the
+models, the recordings and the fetched binaries all lived inside a directory whose purpose is to
+be disposable.
+
+`cache/`, `models/`, `artifacts/` and `tools/bin/` now live in `CUEPOINT_DATA_DIR` (default
+`<DATA_DIR>`). A git clone survives being moved, deleted or re-cloned, which is the only
+property worth having here.
+
+`scripts/migrate-data-dir.mjs` performs the move in one pass. Its `plan()` is pure and tested,
+because the decision that matters is what happens when a directory exists in both places: that is
+a conflict, never a merge. Merging leaves two half-populated trees and a search answering from
+whichever one the config happened to name.
+
+Three things went wrong performing it, all recorded because they generalise:
+
+1. dsh respawns the MCP the instant it dies, so killing it and switching directories is a race.
+   The fresh process created an empty `index.sqlite` at the destination before the move could
+   run, then held it open so it could not be removed either. Point the server at a scratch
+   directory first, so the respawn lands somewhere disposable.
+2. A two-pass path rewrite over JSON produced mixed escaping that is not valid JSON. Caught by
+   parsing the file afterwards, not by counting replacements.
+3. Every test that found its store with `join(ROOT, 'cache')` began skipping itself, and the
+   suite still reported green. Same disease as the FunASR test, one move later.
+
+An invariant now fails if any of those directories reappears in the checkout.
+
+---
+
+## D35 — The model looks at pictures; the server does not index them
+
+`peek_frame` answers what is on screen at a known timestamp. Nothing answered which moment shows
+something, and over a stretch of B-roll with no narration the transcript cannot supply a
+timestamp to peek at. The chain stopped one step short of what the caller needs.
+
+The wrong reading of that gap is 'OCR is off, so visual queries are impossible'. OCR is off
+because the caller is a vision model. Pictures do not need indexing; they need handing over. The
+missing piece was navigation.
+
+`sample_frames` returns one contact sheet: up to twelve evenly spaced cells, each timestamp drawn
+onto the cell, plus the numbered map. The caller looks, picks a moment, then peeks to read it.
+
+Choices worth keeping:
+
+- Cells are stamped with drawtext. Counting grid rows and columns is exactly what language models
+  get wrong, and a mislabelled sheet is worse than no sheet.
+- Total width is clamped to 1920 px. A wider sheet gets downscaled by the model endpoint, and the
+  clamp is the difference between small and unreadable.
+- `-ss` precedes `-i`, so each cell seeks rather than decoding from the start: about a second for
+  a 30-minute recording.
+- The description opens with FALLBACK and forbids calling it before reading the transcript, or a
+  tool this convenient displaces searching entirely.
+- It falls back to stored keyframes when the recording is gone, so a video whose source was
+  deleted still browses.
+
+The cells locate a moment; they cannot resolve small on-screen text. Two tiers is not a
+limitation to fix, it is the shape of the tool.
