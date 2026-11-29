@@ -6,10 +6,9 @@ import { getVideoRow, textResult } from './shared.js';
 
 export const name = 'list_shots';
 export const description = 'List the shots (camera cuts) in a time range: where the picture actually changes, with each ' +
-    'span\'s start and duration. Text only — no images. Use it to land on the right frame when the wording and the ' +
-    'picture do not turn over together: search_videos says what was said, this says when the shot changed, and the ' +
-    'two rarely agree. Pick a shot, then peek_frame its start. Frame numbers are 1-based.',
-
+    'span starting time and duration. Text only, no images. Use it to land on the right frame when the wording ' +
+    'and the picture do not turn over together: search_videos says what was said, this says when the shot ' +
+    'changed, and the two rarely agree. Pick a shot, then peek_frame its start. Indices are 1-based.';
 export const inputSchema = {
     video_id: z.string().describe('The video_id returned by ingest_video'),
     start: z.union([z.string(), z.number()]).optional().describe('Range start (default 0)'),
