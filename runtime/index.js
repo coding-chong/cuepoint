@@ -20,6 +20,7 @@ import * as getIngestStatus from './tools/get-ingest-status.js';
 import * as getTranscript from './tools/get-transcript.js';
 import * as getVideoTimeline from './tools/get-video-timeline.js';
 import * as ingestVideo from './tools/ingest-video.js';
+import * as listShots from './tools/list-shots.js';
 import * as listVideos from './tools/list-videos.js';
 import * as peekFrame from './tools/peek-frame.js';
 import * as pruneCache from './tools/prune-cache.js';
@@ -38,6 +39,7 @@ export function buildServer(deps) {
         peekFrame,
         cropRegion,
         sampleFrames,
+        listShots,
         listVideos,
         deleteVideo,
         pruneCache,
