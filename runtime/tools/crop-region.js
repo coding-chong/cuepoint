@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { VcmError, toToolError } from '../errors.js';
-import { cropFrame, resolveFramePath } from '../pipeline/frames.js';
+import { cropFrame, extractFrameAt, resolveFramePath } from '../pipeline/frames.js';
+import { existsSync } from 'node:fs';
 import { formatMs, parseTimestamp } from '../utils/time.js';
 import { frameOcrBlocks, getVideoRow, imageContent, ingestStateNote, nearestFrame, } from './shared.js';
 export const name = 'crop_region';
@@ -45,19 +46,35 @@ export function handler(deps) {
             const note = ingestStateNote(row, deps.ingest);
             const tsMs = parseTimestamp(args.timestamp);
             const frame = nearestFrame(deps.db, row.id, tsMs);
+            // Same rule as peek_frame, and it matters more here: cropping the nearest keyframe when
+            // the caller asked for a time 20 s away returns a zoom on the wrong shot, and nothing
+            // in the reply says so. Seek the recording instead when the gap is large.
+            const gapMs = Math.abs(frame.ts_ms - tsMs);
+            const recording = typeof row.source_url === 'string' && /^[A-Za-z]:[\\/]|^\//.test(row.source_url) ? row.source_url : null;
+            const exactPath = gapMs > 15000 && recording && existsSync(recording)
+                ? await extractFrameAt(deps.config, recording, tsMs, { width: null })
+                : null;
+            const sourcePath = exactPath ?? resolveFramePath(deps.config, frame.path);
             // Unique name: concurrent crops of the same frame must not collide.
             const tmpPath = join(tmpdir(), `vcm-crop-${process.pid}-${++tmpCounter}.jpg`);
             let base64;
             try {
-                await cropFrame(resolveFramePath(deps.config, frame.path), tmpPath, frame.width, frame.height, [x0, y0, x1, y1], deps.config);
+                await cropFrame(sourcePath, tmpPath, frame.width, frame.height, [x0, y0, x1, y1], deps.config);
+            }
+            catch (err) {
+                if (exactPath) rmSync(exactPath, { force: true });
+                throw err;
+            }
+            try {
                 base64 = readFileSync(tmpPath).toString('base64');
             }
             finally {
                 rmSync(tmpPath, { force: true });
+                if (exactPath) rmSync(exactPath, { force: true });
             }
             const inRegion = frameOcrBlocks(deps.db, frame).filter((b) => intersects(b.bbox, [x0, y0, x1, y1]));
             const lines = [
-                `Crop [${x0},${y0},${x1},${y1}] of frame at [${formatMs(frame.ts_ms)}] · class=${frame.class ?? '?'}`,
+                `Crop [${x0},${y0},${x1},${y1}] of frame at [${formatMs(exactPath ? tsMs : frame.ts_ms)}]${exactPath ? ' (extracted at the exact time)' : ` · class=${frame.class ?? '?'}`}`,
                 ...(inRegion.length > 0
                     ? ['', 'OCR inside region:', ...inRegion.map((b) => `- "${b.text}" (conf=${b.conf})`)]
                     : ['', 'No OCR text inside this region — read the image directly.']),

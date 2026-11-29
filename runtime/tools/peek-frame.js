@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { toToolError } from '../errors.js';
-import { reencodeFrame, resolveFramePath } from '../pipeline/frames.js';
+import { extractFrameAt, reencodeFrame, resolveFramePath } from '../pipeline/frames.js';
 import { formatMs, parseTimestamp } from '../utils/time.js';
 import { frameOcrBlocks, getVideoRow, imageContent, ingestStateNote, nearestFrame, } from './shared.js';
 const run = promisify(execFile);
@@ -20,6 +20,11 @@ export const inputSchema = {
         .union([z.string(), z.number()])
         .describe('Target time: seconds (90), MM:SS (1:30), or H:MM:SS'),
     return_image: z.boolean().optional().describe('Include the frame image (default true)'),
+    full_resolution: z
+        .boolean()
+        .optional()
+        .describe('Serve the frame at the source resolution instead of downscaling to 1024 px. Use when reading ' +
+        'small on-screen text; a 1080p source loses roughly half its linear detail otherwise.'),
 };
 const ocrBlockSchema = z.object({
     text: z.string(),
@@ -58,8 +63,9 @@ export function handler(deps) {
             const canExtract = gapMs > NEAR_TOLERANCE_MS && !!recording && existsSync(recording);
             let onDemandPath = null;
             if (canExtract) {
-                onDemandPath = join(tmpdir(), `vcm-peek-exact-${process.pid}-${++tmpCounter}.jpg`);
-                await run(deps.config.ffmpegBin, ['-hide_banner', '-loglevel', 'error', '-ss', String(tsMs / 1000), '-i', recording, '-frames:v', '1', '-vf', `scale=${PEEK_WIDTH}:-1`, '-q:v', '3', '-y', onDemandPath], { timeout: 60000 });
+                onDemandPath = await extractFrameAt(deps.config, recording, tsMs, {
+                    width: args.full_resolution ? null : PEEK_WIDTH,
+                });
             }
             const shownMs = canExtract ? tsMs : frame.ts_ms;
             // OCR blocks belong to the stored keyframe, so they cannot describe an on-demand frame.
@@ -93,7 +99,7 @@ export function handler(deps) {
                 }
             }
             else if (args.return_image !== false) {
-                if (frame.width > PEEK_WIDTH) {
+                if (frame.width > PEEK_WIDTH && !args.full_resolution) {
                     // Unique name: concurrent peeks of the same frame must not collide.
                     const tmpPath = join(tmpdir(), `vcm-peek-${process.pid}-${++tmpCounter}.jpg`);
                     try {

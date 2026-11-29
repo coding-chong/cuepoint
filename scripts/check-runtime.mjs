@@ -137,6 +137,18 @@ const checks = [
     test: (s) => /gateLiteral[\s\S]{0,900}contentTerms\.length === 0\)[\s\S]{0,160}text\.includes\(route\.whole\)/.test(s),
   },
   {
+    id: 'crop-region-seeks-when-no-keyframe-is-near',
+    file: 'tools/crop-region.js',
+    why: 'Cropping the nearest keyframe when the caller asked for a time far away returns a zoom on the wrong shot, and the reply does not say so.',
+    test: (s) => s.includes('extractFrameAt') && s.includes('gapMs > 15000'),
+  },
+  {
+    id: 'peek-frame-can-serve-full-resolution',
+    file: 'tools/peek-frame.js',
+    why: 'A 1024 px cap silently halves the linear detail of a 1080p source, which is the opposite of looking closely.',
+    test: (s) => s.includes('full_resolution') && s.includes('width: args.full_resolution ? null : PEEK_WIDTH'),
+  },
+  {
     id: 'context-neighbours-are-labelled',
     file: 'tools/search-videos.js',
     why: 'An unlabelled neighbour is indistinguishable from a hit, and the caller cites one segment off.',
