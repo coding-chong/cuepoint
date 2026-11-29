@@ -10,6 +10,7 @@
  */
 import { execFile } from 'node:child_process';
 import { mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative, isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { VcmError } from '../errors.js';
@@ -39,6 +40,23 @@ export function parseShowinfo(stderr) {
  * Enforce the minimum gap between kept frames and the total cap.
  * Returns the kept subset (input order preserved).
  */
+/**
+ * Pull one frame out of the recording at an exact time.
+ *
+ * Stored keyframes come from scene detection, so between two cuts there is no stored frame at
+ * all — and a caller asking for 18:34 gets 18:20 with a note. That is a guess wearing an answer's
+ * clothes. A seek costs about a tenth of a second, which is cheaper than storing hundreds of
+ * frames nobody will look at.
+ *
+ * width: null keeps the source resolution, which is what 'look closely at this frame' needs.
+ */
+export async function extractFrameAt(config, sourcePath, tsMs, { width = null } = {}) {
+    const out = join(tmpdir(), `vcm-exact-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`);
+    const scale = width ? ['-vf', `scale=${width}:-1`] : [];
+    await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-ss', String(tsMs / 1000), '-i', sourcePath, '-frames:v', '1', ...scale, '-q:v', '2', '-y', out], config, 60000);
+    return out;
+}
+
 export function filterByGap(frames, minGapMs, maxFrames) {
     const kept = [];
     let lastMs = Number.NEGATIVE_INFINITY;
