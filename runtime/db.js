@@ -47,6 +47,13 @@ CREATE TABLE segments (
 );
 CREATE INDEX idx_segments_video ON segments(video_id, start_ms);
 
+CREATE TABLE IF NOT EXISTS shots (
+  video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  start_ms INTEGER NOT NULL,
+  end_ms INTEGER NOT NULL,
+  PRIMARY KEY (video_id, start_ms)
+);
+
 CREATE TABLE chapters (
   video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
   start_ms INTEGER NOT NULL,
