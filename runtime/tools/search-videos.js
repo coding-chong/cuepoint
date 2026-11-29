@@ -41,6 +41,9 @@ function highlight(segment, terms) {
 }
 export const name = 'search_videos';
 export const description = 'Hybrid search across all ingested videos: full-text AND semantic (dense embeddings) over both ' +
+    'A speech hit also carries its segment window and a position guess for the matched word — the guess ' +
+    'is arithmetic over character counts, not timing, so treat it as a starting point and confirm by ' +
+    'looking: peek_frame any second you choose, or sample_frames over the window to see each moment. ' +
     'spoken transcript and on-screen OCR text, fused by reciprocal rank. Returns hits labeled ' +
     '(speech) or (screen) with video, timestamp, and snippet. Follow up with get_transcript around ' +
     'a speech hit or peek_frame at a screen hit. Semantic matching finds paraphrases ("how do they ' +
@@ -59,7 +62,9 @@ export const outputSchema = {
         timestamp_seconds: z.number().nonnegative(),
         kind: z.enum(['speech', 'screen']),
         snippet: z.string(),
-        term_timestamp_seconds: z.number().nonnegative().nullable(),
+        estimated_term_seconds: z.number().nonnegative().nullable(),
+        segment_start_seconds: z.number().nonnegative().nullable(),
+        segment_end_seconds: z.number().nonnegative().nullable(),
         before: z.object({ timestamp_seconds: z.number().nonnegative(), text: z.string() }).nullable(),
         after: z.object({ timestamp_seconds: z.number().nonnegative(), text: z.string() }).nullable(),
     })),
@@ -123,9 +128,13 @@ function estimateTermTime(db, videoId, startMs, terms) {
         .filter((x) => x.at >= 0)
         .sort((a, b) => b.t.length - a.t.length || a.at - b.at)[0];
     if (!best)
-        return null;
+        return { start_ms: seg.start_ms, end_ms: seg.end_ms, est_ms: null };
+    // A proportion is a guess, and a guess is only usable when the caller can check it. The
+    // segment window comes back with it so the guess can be replaced by looking: sample_frames
+    // over [start, end] shows the burned-in subtitle in each cell, which is the actual answer.
     const ratio = (best.at + best.t.length / 2) / Math.max(1, seg.text.length);
-    return Math.round(seg.start_ms + ratio * (seg.end_ms - seg.start_ms));
+    const est = Math.round(seg.start_ms + ratio * (seg.end_ms - seg.start_ms));
+    return { start_ms: seg.start_ms, end_ms: seg.end_ms, est_ms: est };
 }
 
 export function handler(deps) {
@@ -343,7 +352,7 @@ export function handler(deps) {
             // neighbour can promote or demote anything.
             const withContext = fused.map((f) => ({
                 f,
-                termMs: f.item.kind === 'speech' ? estimateTermTime(deps.db, f.item.video_id, f.item.ts_ms, route.terms) : null,
+                term: f.item.kind === 'speech' ? estimateTermTime(deps.db, f.item.video_id, f.item.ts_ms, route.terms) : null,
                 before: f.item.kind === 'speech' ? neighbour(deps.db, f.item.video_id, f.item.ts_ms, 'before') : null,
                 after: f.item.kind === 'speech' ? neighbour(deps.db, f.item.video_id, f.item.ts_ms, 'after') : null,
             }));
@@ -363,8 +372,14 @@ export function handler(deps) {
                 deps.cache.touchVideo(videoId);
             }
             const lines = [];
-            for (const { f, before, after, termMs } of withContext) {
-                const at = termMs === null ? '' : ` ≈${formatMs(termMs)}`;
+            for (const { f, before, after, term } of withContext) {
+                // The guess comes with its window attached, because on its own it reads like a fact
+                // and invites a peek at a second that may be wrong.
+                const at = !term
+                    ? ''
+                    : term.est_ms === null
+                        ? ` [段 ${formatMs(term.start_ms)}–${formatMs(term.end_ms)}]`
+                        : ` [段 ${formatMs(term.start_ms)}–${formatMs(term.end_ms)}，词约 ${formatMs(term.est_ms)}]`;
                 lines.push(`${f.item.video_id} [${formatMs(f.item.ts_ms)}] (${f.item.kind}) ${f.item.title ?? ''}${at} — ${f.item.display}`);
                 // Labelled, because a neighbour is context and not a hit: without the label the
                 // caller cannot tell what actually matched, and citation would drift by one segment.
@@ -380,13 +395,17 @@ export function handler(deps) {
                 structuredContent: {
                     query: args.query,
                     video_id: args.video_id ?? null,
-                    hits: withContext.map(({ f, before, after, termMs }) => ({
+                    hits: withContext.map(({ f, before, after, term }) => ({
                         video_id: f.item.video_id,
                         title: f.item.title,
                         timestamp_seconds: f.item.ts_ms / 1000,
                         kind: f.item.kind,
                         snippet: f.item.display,
-                        term_timestamp_seconds: termMs === null ? null : termMs / 1000,
+                        // estimated_term_seconds is a guess; the window lets the caller replace it
+                        // with an observation instead of trusting it.
+                        estimated_term_seconds: term?.est_ms == null ? null : term.est_ms / 1000,
+                        segment_start_seconds: term ? term.start_ms / 1000 : null,
+                        segment_end_seconds: term ? term.end_ms / 1000 : null,
                         // Neighbours are context for reading the hit, never additional hits.
                         before: before ? { timestamp_seconds: before.start_ms / 1000, text: clip(before.text) } : null,
                         after: after ? { timestamp_seconds: after.start_ms / 1000, text: clip(after.text) } : null,
