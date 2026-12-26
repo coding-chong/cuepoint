@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { resolveFramePath } from '../runtime/pipeline/frames.js';
 
 /**
@@ -21,7 +21,8 @@ test('a relative path is rooted at the cache dir', () => {
 test('an absolute path is passed through unchanged', () => {
   // Legacy rows from a store written before the fix. Re-rooting them would be a guess, and a
   // wrong guess serves the wrong image; a missing file is the honest outcome.
-  const abs = join('D:', 'old-place', 'cache', 'vid-1', 'frames', '000000000.jpg');
+  // resolve() rather than join('D:', ...) so the path is absolute on every platform.
+  const abs = resolve('old-place', 'cache', 'vid-1', 'frames', '000000000.jpg');
   assert.equal(resolveFramePath(config, abs), abs);
 });
 
