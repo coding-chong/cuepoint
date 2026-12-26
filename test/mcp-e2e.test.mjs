@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveCacheDir, missingStoreMessage } from './helpers/cache-dir.mjs';
+import { resolveCacheDir, resolveDataRoot, missingStoreMessage } from './helpers/cache-dir.mjs';
 
 /**
  * End-to-end test through a real MCP stdio process.
@@ -64,9 +64,15 @@ const text = (res) => res?.result?.content?.[0]?.text ?? '';
 
 before(async () => {
   assert.ok(existsSync(ENTRY), 'runtime entry must exist');
+  const dataRoot = resolveDataRoot();
+  const env = { ...process.env, VCM_CACHE_DIR: REAL_CACHE };
+  if (dataRoot.dir) {
+    const ff = join(dataRoot.dir, 'tools', 'bin', 'ffmpeg.exe');
+    if (existsSync(ff)) env.VCM_FFMPEG_BIN = ff;
+  }
   child = spawn(process.execPath, [ENTRY], {
     cwd: ROOT,
-    env: { ...process.env, VCM_CACHE_DIR: REAL_CACHE },
+    env,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   child.stdout.on('data', (c) => {
@@ -88,13 +94,18 @@ before(async () => {
 
 after(() => { child?.kill(); });
 
-test('the server starts and advertises its tools', async () => {
+const ALL_TOOLS = [
+  'ingest_video', 'get_ingest_status', 'get_video_timeline', 'get_transcript', 'search_videos',
+  'peek_frame', 'crop_region', 'sample_frames', 'list_shots', 'list_videos', 'delete_video',
+  'prune_cache', 'repair_embeddings',
+];
+
+test('the server starts and advertises all 13 tools', async () => {
   const res = await send('tools/list', {});
-  const names = (res.result?.tools ?? []).map((t) => t.name);
-  assert.ok(names.length > 0, 'no tools advertised');
-  for (const expected of ['search_videos', 'get_transcript', 'peek_frame']) {
-    assert.ok(names.includes(expected), 'missing tool ' + expected);
-  }
+  const names = (res.result?.tools ?? []).map((t) => t.name).sort();
+  assert.deepEqual(names, [...ALL_TOOLS].sort(),
+    'tool surface changed; missing=' + ALL_TOOLS.filter((n) => !names.includes(n)).join(',') +
+    ' extra=' + names.filter((n) => !ALL_TOOLS.includes(n)).join(','));
 });
 
 test('startup does not report an error on stderr', async () => {
@@ -122,4 +133,37 @@ test('an invalid argument is rejected at the schema layer', async () => {
   // The real parameter is 'timestamp'; timestamp_seconds must not be silently accepted.
   const s = JSON.stringify(await call('peek_frame', { video_id: 'x', timestamp_seconds: 1 }));
   assert.ok(/invalid|required|expected|unrecognized/i.test(s), 'bad argument was accepted: ' + s.slice(0, 300));
+});
+test('list_shots answers with real data (a tool that never runs is not a tested tool)', async (t) => {
+  if (!HAS_INDEX) return t.skip(missingStoreMessage(CACHE));
+  const listed = await call('list_videos', {});
+  const first = listed.result?.structuredContent?.videos?.[0];
+  assert.ok(first, 'no video in the index: ' + text(listed).slice(0, 200));
+  const res = await call('list_shots', { video_id: first.video_id, limit: 5 });
+  const sc = res.result?.structuredContent;
+  assert.equal(res.result?.isError, undefined, 'list_shots errored: ' + text(res).slice(0, 300));
+  assert.ok(Array.isArray(sc?.shots) && sc.shots.length > 0, 'no shots returned');
+  assert.ok(sc.total_shots >= sc.shots.length, 'total_shots smaller than page');
+  for (const shot of sc.shots) {
+    assert.ok(typeof shot.start_seconds === 'number' && shot.start_seconds >= 0, 'bad start_seconds');
+    assert.ok(typeof shot.duration_seconds === 'number' && shot.duration_seconds > 0, 'bad duration_seconds');
+  }
+  assert.ok(!text(res).includes('No shot list'), 'list_shots fell back to the empty message');
+});
+
+test('sample_frames returns one staged contact sheet with numbered cells', async (t) => {
+  if (!HAS_INDEX) return t.skip(missingStoreMessage(CACHE));
+  const listed = await call('list_videos', {});
+  const first = listed.result?.structuredContent?.videos?.[0];
+  assert.ok(first, 'no video in the index');
+  const res = await call('sample_frames', { video_id: first.video_id, start: 0, end: 10, count: 2 });
+  const sc = res.result?.structuredContent;
+  assert.equal(res.result?.isError, undefined, 'sample_frames errored: ' + text(res).slice(0, 300));
+  assert.ok(sc && Array.isArray(sc.cells) && sc.cells.length === 2, 'expected 2 cells');
+  const images = (res.result?.content ?? []).filter((c) => c.type === 'image');
+  assert.equal(images.length, 1, 'expected exactly one image (the contact sheet)');
+  assert.ok((images[0].data ?? '').length > 0, 'empty image');
+  assert.equal(images[0].mimeType, 'image/jpeg');
+  const textPart = (res.result?.content ?? []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+  assert.ok(textPart.includes('#1 @'), 'numbered timestamp list missing: ' + textPart.slice(0, 200));
 });

@@ -40,14 +40,14 @@ function highlight(segment, terms) {
     return pre + mid + post;
 }
 export const name = 'search_videos';
-export const description = 'Hybrid search across all ingested videos: full-text AND semantic (dense embeddings) over both ' +
-    'A speech hit also carries its segment window and a position guess for the matched word — the guess ' +
-    'is arithmetic over character counts, not timing, so treat it as a starting point and confirm by ' +
-    'looking: peek_frame any second you choose, or sample_frames over the window to see each moment. ' +
-    'spoken transcript and on-screen OCR text, fused by reciprocal rank. Returns hits labeled ' +
+export const description = 'Hybrid search across all ingested videos: full-text AND semantic (dense embeddings) over ' +
+    'both the spoken transcript and on-screen OCR text, fused by reciprocal rank. Returns hits labeled ' +
     '(speech) or (screen) with video, timestamp, and snippet. Follow up with get_transcript around ' +
     'a speech hit or peek_frame at a screen hit. Semantic matching finds paraphrases ("how do they ' +
-    'avoid memory bugs") even when the exact words differ.';
+    'avoid memory bugs") even when the exact words differ. A speech hit also carries its segment ' +
+    'window and a position guess for the matched word — the guess is arithmetic over character ' +
+    'counts, not timing, so treat it as a starting point and confirm by looking: peek_frame any ' +
+    'second you choose, or sample_frames over the window to see each moment.';
 export const inputSchema = {
     query: z.string().min(1).describe('Search terms or a natural-language question'),
     video_id: z.string().optional().describe('Restrict search to one video'),

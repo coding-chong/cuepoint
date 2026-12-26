@@ -54,26 +54,25 @@ If you do need a system ffmpeg, note the measured throughput on this link (15-se
 
 Node's built-in `fetch` does not read the system proxy. Set `HTTPS_PROXY` / `HTTP_PROXY` **and** `NODE_USE_ENV_PROXY=1` before running `video-context-mcp setup`, otherwise provisioning crawls or appears to hang at 0%.
 
-## 4. Upstream defaults are English-first (verify, do not assume)
+## 4. Upstream defaults are English-first (historical)
 
-From `doctor --json` on a fresh install:
-
-| Component | Default | Consequence |
-|---|---|---|
-| ASR fallback | `Xenova/whisper-base.en` | English-only model |
-| ASR native | `ggml-base.en.bin` | English-only model |
-| OCR | `createWorker('eng', ...)` in `src/pipeline/ocr.ts` | Chinese screen text unreadable |
-| Embeddings | `Xenova/all-MiniLM-L6-v2` (384d) | Chinese retrieval effectively broken |
-
-These four are the whole reason this project needs patches P1/P2 plus two environment variables.
+The unpatched 0.8.0 package defaulted to English-only ASR, English OCR, and all-MiniLM
+embeddings. This project now owns its runtime (`runtime/`): FunASR Paraformer for ASR,
+`Xenova/bge-small-zh-v1.5` for embeddings, OCR off by default (the caller is a vision model).
+See `docs/decisions.md` D13/D16/D25/D27.
 
 ## 5. Environment variables that matter
 
 ```powershell
-$env:VCM_CACHE_DIR    = "$env:USERPROFILE\.cache\video-context-mcp"
-$env:VCM_WHISPER_MODEL = 'D:\work\models\ggml-small.bin'   # multilingual, not *.en.bin
-$env:VCM_EMBED_MODEL   = 'Xenova/multilingual-e5-small'      # mean pooling, 384d
-$env:VCM_FFMPEG_BIN    = '<managed ffmpeg path>'             # if the host does not inherit PATH
+$env:CUEPOINT_DATA_DIR = 'D:\cuepoint-data'          # data root (cache/ models/ artifacts/ tools/)
+$env:VCM_CACHE_DIR     = 'D:\cuepoint-data\cache'    # optional; wins over CUEPOINT_DATA_DIR
+$env:VCM_FFMPEG_BIN    = 'D:\cuepoint-data\tools\bin\ffmpeg.exe'
+$env:VCM_FFPROBE_BIN   = 'D:\cuepoint-data\tools\bin\ffprobe.exe'
+$env:VCM_YTDLP_BIN     = 'D:\cuepoint-data\tools\bin\yt-dlp.exe'
+$env:VCM_WHISPER_BIN   = 'D:\cuepoint-data\artifacts\funasr-avx2\llama-funasr-paraformer.exe'
+$env:VCM_WHISPER_MODEL = 'D:\cuepoint-data\models\funasr\paraformer-q8.gguf'
+$env:VCM_FUNASR_VAD    = 'D:\cuepoint-data\models\funasr\fsmn-vad.gguf'
 ```
 
-Changing `VCM_EMBED_MODEL` changes vector dimensionality. Vector dimensions are inferred at `createTable`, so an existing index must be deleted before rebuilding (`repair_embeddings` rebuilds from stored text without re-downloading the media).
+Changing the embedding model changes vector dimensionality; the vector table must be cleared and
+rebuilt (`repair_embeddings` rebuilds from stored text without re-downloading the media).

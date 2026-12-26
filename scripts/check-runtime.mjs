@@ -179,6 +179,12 @@ const checks = [
     test: (s) => /'-ss', String\(times\[i\] \/ 1000\), '-i'/.test(s),
   },
   {
+    id: 'config-honours-cuepoint-data-dir',
+    file: 'config.js',
+    why: 'D34 says data lives in CUEPOINT_DATA_DIR, but the runtime read only VCM_CACHE_DIR, so setting the documented variable alone silently fell back to ~/.cache/video-context-mcp.',
+    test: (s) => s.includes('CUEPOINT_DATA_DIR'),
+  },
+  {
     id: 'no-data-inside-the-checkout',
     file: 'index.js',
     why: 'Moving the checkout broke 69 frames; data belongs in CUEPOINT_DATA_DIR, not in a git clone.',

@@ -7,11 +7,8 @@ import { tmpdir } from 'node:os';
 import { normalizeText, escapeLike } from '../runtime/normalize.js';
 import { routeQuery, buildFtsMatch } from '../runtime/query-route.js';
 
-// better-sqlite3 ships with video-context-mcp; the patch runs against the same engine.
-const Database = (await import(
-  'file:///' + process.env.APPDATA.replace(/\\/g, '/') +
-  '/npm/node_modules/@smallthinkingmachines/video-context-mcp/node_modules/better-sqlite3/lib/index.js'
-)).default;
+import { loadBetterSqlite3 } from './helpers/sqlite.mjs';
+const Database = await loadBetterSqlite3();
 
 const SEGMENTS_DDL = `
   CREATE TABLE segments (id INTEGER PRIMARY KEY, text TEXT NOT NULL, text_norm TEXT);

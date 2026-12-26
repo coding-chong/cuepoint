@@ -4,13 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-const Database = (await import(
-  'file:///' + process.env.APPDATA.replace(/\\/g, '/') +
-  '/npm/node_modules/@smallthinkingmachines/video-context-mcp/node_modules/better-sqlite3/lib/index.js'
-)).default;
-const DIST = 'file:///' + process.env.APPDATA.replace(/\\/g, '/') +
-  '/npm/node_modules/@smallthinkingmachines/video-context-mcp/dist';
-const { openDb } = await import(DIST + '/db.js');
+import { loadBetterSqlite3 } from './helpers/sqlite.mjs';
+import { openDb } from '../runtime/db.js';
+const Database = await loadBetterSqlite3();
 
 /** A v8 database: unicode61 FTS over `text`, with triggers bound to that column. */
 const V8_DDL = [
@@ -42,7 +38,7 @@ test('migration rebuilds the triggers, so new inserts stay indexed', () => {
     buildV8(dir);
     const db = openDb(dir);
     try {
-      assert.equal(db.pragma('user_version', { simple: true }), 9);
+      assert.equal(db.pragma('user_version', { simple: true }), 10);
       // A stale trigger keeps writing to new.text, which the new table does not have.
       db.prepare('INSERT INTO segments (video_id,start_ms,end_ms,text,source,text_norm) VALUES (?,?,?,?,?,?)')
         .run('v1', 1000, 1900, '新数据 with typescript', 'whisper', '新数据withtypescript');
@@ -73,7 +69,7 @@ test('migration is idempotent - a second open writes nothing', () => {
     openDb(dir).close();
     const second = openDb(dir);
     try {
-      assert.equal(second.pragma('user_version', { simple: true }), 9);
+      assert.equal(second.pragma('user_version', { simple: true }), 10);
       assert.equal(second.prepare('SELECT count(*) c FROM segments').get().c, 1);
       const sql = second.prepare("SELECT sql FROM sqlite_master WHERE name='segments_fts'").get().sql;
       assert.match(sql, /trigram/);
