@@ -191,7 +191,7 @@ Building from source to get Vulkan on the Arc B390 remains a separate project, n
 
 Availability as of 2026-11-25: npm `cuepoint` free, `cueframe` **taken**, `peekframe` free, `skimframe` free.
 
-The GitHub repo `coding-chong/cuepoint` is already public. If the name changes, the remote changes with it — so decide before either earns links.
+The GitHub repo `coding-chong/cuepoint` is the project's home (public visibility is set on GitHub when releasing). If the name changes, the remote changes with it — so decide before either earns links.
 ## D11 — SenseVoice as challenger, and its timestamp weakness
 
 **Chosen.** Benchmark `ggml-small-q8_0` against SenseVoiceSmall before committing to Whisper.
@@ -1214,14 +1214,14 @@ that raised it is the one to look at.
 
 ## D34 — Data lives outside the checkout
 
-The checkout moved once, from `<REPO>` to `<REPO>`, and
+The checkout moved once, from an earlier working copy to a fresh clone, and
 `peek_frame` began throwing ENOENT on 69 frames because `frames.path` held absolute paths. That
 was repaired by storing relative paths and adding a migration. The cause stayed: the store, the
 models, the recordings and the fetched binaries all lived inside a directory whose purpose is to
 be disposable.
 
 `cache/`, `models/`, `artifacts/` and `tools/bin/` now live in `CUEPOINT_DATA_DIR` (default
-`<DATA_DIR>`). A git clone survives being moved, deleted or re-cloned, which is the only
+`~/cuepoint-data` by default, or whatever `CUEPOINT_DATA_DIR` names). A git clone survives being moved, deleted or re-cloned, which is the only
 property worth having here.
 
 `scripts/migrate-data-dir.mjs` performs the move in one pass. Its `plan()` is pure and tested,

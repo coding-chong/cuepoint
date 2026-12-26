@@ -25,9 +25,14 @@ video ──> audio ──> ASR (multilingual ggml, explicit language)
 
 ## Status
 
-Working end to end on this machine: transcript ingestion (FunASR Paraformer, CPU-only), hybrid
+Working end to end on Windows: transcript ingestion (FunASR Paraformer, CPU-only), hybrid
 retrieval (FTS5 trigram + bge-small-zh vectors), exact-frame peek/crop, contact sheets and
 shot lists. 13 MCP tools. Test suite: `node --test "test/*.test.mjs"`.
+
+| Platform | State |
+|---|---|
+| Windows 10/11 x64 | Validated (the fetch scripts are PowerShell, the FunASR prebuilt is a Windows x64 AVX2 build) |
+| Linux / macOS | Runtime code has branches for both, but the toolchain fetch scripts and FunASR prebuilt are Windows-only today; CI runs the unit suite on ubuntu-latest |
 
 ## Tools
 
@@ -42,25 +47,94 @@ shot lists. 13 MCP tools. Test suite: `node --test "test/*.test.mjs"`.
 | `list_shots` | camera-cut boundaries (start + duration) for a time range |
 | `list_videos` / `delete_video` / `prune_cache` / `repair_embeddings` | library and maintenance |
 
-## Running it locally (Windows)
+## Quickstart (from a fresh clone)
 
-Data lives outside the checkout: `CUEPOINT_DATA_DIR` (default `<DATA_DIR>`) with
-`cache/ models/ artifacts/ tools/` under it. `VCM_CACHE_DIR` overrides the cache dir itself.
-Point the server at the data and the FunASR binaries:
+Windows 11 / Node.js >= 22. CPU-only is fine (no CUDA needed).
 
 ```powershell
-$env:VCM_CACHE_DIR        = '<DATA_DIR>\cache'
-$env:VCM_FFMPEG_BIN       = '<DATA_DIR>\tools\bin\ffmpeg.exe'
-$env:VCM_FFPROBE_BIN      = '<DATA_DIR>\tools\bin\ffprobe.exe'
-$env:VCM_YTDLP_BIN        = '<DATA_DIR>\tools\bin\yt-dlp.exe'
-$env:VCM_WHISPER_BIN      = '<DATA_DIR>\artifacts\funasr-avx2\llama-funasr-paraformer.exe'
-$env:VCM_WHISPER_MODEL    = '<DATA_DIR>\models\funasr\paraformer-q8.gguf'
-$env:VCM_FUNASR_VAD       = '<DATA_DIR>\models\funasr\fsmn-vad.gguf'
+git clone https://github.com/coding-chong/cuepoint.git
+cd cuepoint
+
+# 1) runtime dependencies (better-sqlite3, onnxruntime, lancedb, ...)
+npm run runtime:install
+
+# 2) fetch the pinned toolchain + FunASR binary + GGUF models into ~/cuepoint-data
+npm run tools:fetch
+
+# 3) point the server at the data root and binaries
+$env:CUEPOINT_DATA_DIR   = "$env:USERPROFILE\cuepoint-data"
+$env:VCM_FFMPEG_BIN      = "$env:CUEPOINT_DATA_DIR\tools\bin\ffmpeg.exe"
+$env:VCM_FFPROBE_BIN     = "$env:CUEPOINT_DATA_DIR\tools\bin\ffprobe.exe"
+$env:VCM_YTDLP_BIN       = "$env:CUEPOINT_DATA_DIR\tools\bin\yt-dlp.exe"
+$env:VCM_WHISPER_BIN     = "$env:CUEPOINT_DATA_DIR\artifacts\funasr-avx2\llama-funasr-paraformer.exe"
+$env:VCM_WHISPER_MODEL   = "$env:CUEPOINT_DATA_DIR\models\funasr\paraformer-q8.gguf"
+$env:VCM_FUNASR_VAD      = "$env:CUEPOINT_DATA_DIR\models\funasr\fsmn-vad.gguf"
+
+# 4) sanity check + start the MCP server (stdio)
+node runtime/index.js doctor --json
+node runtime/index.js
+```
+
+Register it with an MCP client (example for Claude Desktop / any `mcpServers` config):
+
+```json
+{
+  "mcpServers": {
+    "cuepoint": {
+      "command": "node",
+      "args": ["D:\\path\\to\\cuepoint\\runtime\\index.js"],
+      "env": {
+        "CUEPOINT_DATA_DIR": "D:\\path\\to\\data",
+        "VCM_FFMPEG_BIN": "D:\\path\\to\\data\\tools\\bin\\ffmpeg.exe",
+        "VCM_FFPROBE_BIN": "D:\\path\\to\\data\\tools\\bin\\ffprobe.exe",
+        "VCM_YTDLP_BIN": "D:\\path\\to\\data\\tools\\bin\\yt-dlp.exe",
+        "VCM_WHISPER_BIN": "D:\\path\\to\\data\\artifacts\\funasr-avx2\\llama-funasr-paraformer.exe",
+        "VCM_WHISPER_MODEL": "D:\\path\\to\\data\\models\\funasr\\paraformer-q8.gguf",
+        "VCM_FUNASR_VAD": "D:\\path\\to\\data\\models\\funasr\\fsmn-vad.gguf"
+      }
+    }
+  }
+}
+```
+
+Typical tool sequence:
+
+1. `ingest_video({ "url_or_path": "C:\\videos\\talk.mp4" })` → returns `video_id`, poll `get_ingest_status`.
+2. `search_videos({ "query": "为什么说这个角色塑造不好", "limit": 5 })` → hits with timestamps.
+3. `peek_frame({ "video_id": "...", "timestamp": 898 })` → the frame at that moment.
+4. `sample_frames({ "video_id": "...", "start": 890, "end": 910 })` → 12-cell contact sheet.
+
+## Running it locally (Windows)
+
+Data lives outside the checkout. `CUEPOINT_DATA_DIR` defaults to
+`~/cuepoint-data` (so `$HOME\cuepoint-data` / `%USERPROFILE%\cuepoint-data`), holding
+`cache/ models/ artifacts/ tools/`. `VCM_CACHE_DIR` overrides the cache dir itself.
+
+```powershell
+$env:CUEPOINT_DATA_DIR    = "$env:USERPROFILE\cuepoint-data"
+$env:VCM_FFMPEG_BIN       = "$env:CUEPOINT_DATA_DIR\tools\bin\ffmpeg.exe"
+$env:VCM_FFPROBE_BIN      = "$env:CUEPOINT_DATA_DIR\tools\bin\ffprobe.exe"
+$env:VCM_YTDLP_BIN        = "$env:CUEPOINT_DATA_DIR\tools\bin\yt-dlp.exe"
+$env:VCM_WHISPER_BIN      = "$env:CUEPOINT_DATA_DIR\artifacts\funasr-avx2\llama-funasr-paraformer.exe"
+$env:VCM_WHISPER_MODEL    = "$env:CUEPOINT_DATA_DIR\models\funasr\paraformer-q8.gguf"
+$env:VCM_FUNASR_VAD       = "$env:CUEPOINT_DATA_DIR\models\funasr\fsmn-vad.gguf"
 node runtime/index.js            # MCP over stdio
 node runtime/index.js doctor --json
 ```
 
 See `.env.example` for the full list.
+
+## Tests
+
+```powershell
+npm test                  # unit tests; store-dependent tests skip without data
+npm run runtime:check     # 27 static invariants
+```
+
+Tests that need a real ingested store (`mcp-e2e`, `alignment`, `topical-traps`,
+`retrieval-matrix`, `search-context`, `semantic-threshold`, `funasr-adapter` inference) skip
+when `CUEPOINT_DATA_DIR` / `VCM_CACHE_DIR` has no index. Set the env var and re-run to execute
+them; CI reports the skipped count.
 
 ## Hardware note
 
@@ -74,7 +148,7 @@ ASR and indexing run locally on CPU; visual reasoning runs on a cloud VLM and re
 ## Dependencies
 
 - Node.js >= 22
-- ffmpeg 8.1.2 + ffprobe 8.1.2 + yt-dlp 2026.06.09 (`scripts/fetch-ffmpeg-win.ps1` pins and fetches these)
+- ffmpeg 8.1.2 + ffprobe 8.1.2 + yt-dlp 2026.06.09 + FunASR Paraformer binary + GGUF models (`npm run tools:fetch` fetches them)
 - A vision-capable LLM endpoint
 
 See [docs/windows-toolchain.md](docs/windows-toolchain.md) for why those exact versions are pinned and how to fetch them behind a slow link.
@@ -83,8 +157,7 @@ See [docs/windows-toolchain.md](docs/windows-toolchain.md) for why those exact v
 
 | Path | What it is |
 |---|---|
-| `runtime/` | The vcm 0.8.0 runtime, ejected from npm so this project owns it. `git log` on this
-directory shows two commits: the pristine upstream build, then the same tree with the patches |
+| `runtime/` | The vcm 0.8.0 runtime, ejected from npm so this project owns it (patched and evolved since; see `docs/decisions.md`) |
 | `test/` | Tests, importing `runtime/` directly rather than a copy of it |
 | `scripts/` | Toolchain fetch, verification, and `check-runtime.mjs` |
 | `docs/` | ADRs and platform notes |
@@ -105,4 +178,4 @@ diagnosable by reading code that a diff against an unread `node_modules` tree co
 
 ## License
 
-MIT (see `runtime/LICENSE` and `runtime/THIRD_PARTY_NOTICES.md`).
+MIT (see [LICENSE](LICENSE), plus upstream notices in `runtime/LICENSE` and `runtime/THIRD_PARTY_NOTICES.md`).

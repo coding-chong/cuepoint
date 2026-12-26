@@ -191,7 +191,7 @@ table cannot fix without enumerating every library name in existence.
 
 ## Consequence for the patch whitelist
 
-P1–P4 in `design.md` all modify `whisper.js`, which assumes whisper-cli is the engine. Switching to
+P1–P4 in the design notes (historical; not kept in this repo) all modify `whisper.js`, which assumes whisper-cli is the engine. Switching to
 FunASR is an engine swap, not four line edits. Three ways, none free:
 
 1. **Shim binary** named `whisper-cli.exe` that accepts whisper's argv and emits a VTT. Keeps R8

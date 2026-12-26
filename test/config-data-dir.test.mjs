@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { loadConfig } from '../runtime/config.js';
 
 /**
@@ -11,16 +11,18 @@ import { loadConfig } from '../runtime/config.js';
  */
 
 test('CUEPOINT_DATA_DIR resolves to <root>/cache', () => {
-  const cfg = loadConfig({ CUEPOINT_DATA_DIR: '<DATA_DIR>' });
-  assert.equal(cfg.cacheDir, join('<DATA_DIR>', 'cache'));
+  const dataRoot = join(tmpdir(), 'cuepoint-data');
+  const cfg = loadConfig({ CUEPOINT_DATA_DIR: dataRoot });
+  assert.equal(cfg.cacheDir, join(dataRoot, 'cache'));
 });
 
 test('VCM_CACHE_DIR still wins when both are set', () => {
-  const cfg = loadConfig({ CUEPOINT_DATA_DIR: '<DATA_DIR>', VCM_CACHE_DIR: 'X:\\c' });
-  assert.equal(cfg.cacheDir, 'X:\\c');
+  const dataRoot = join(tmpdir(), 'cuepoint-data');
+  const cfg = loadConfig({ CUEPOINT_DATA_DIR: dataRoot, VCM_CACHE_DIR: join(tmpdir(), 'c') });
+  assert.equal(cfg.cacheDir, join(tmpdir(), 'c'));
 });
 
-test('with neither set, the old default is untouched', () => {
+test('with neither set, the default is ~/cuepoint-data/cache', () => {
   const cfg = loadConfig({});
-  assert.equal(cfg.cacheDir, join(homedir(), '.cache', 'video-context-mcp'));
+  assert.equal(cfg.cacheDir, join(homedir(), 'cuepoint-data', 'cache'));
 });

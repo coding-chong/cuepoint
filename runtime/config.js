@@ -36,14 +36,12 @@ function choice(name, raw, values, fallback) {
     throw new Error(`${name} must be one of ${values.join(', ')}, got: ${raw}`);
 }
 export function loadConfig(env = process.env) {
-    // Data root: scripts and tests already use CUEPOINT_DATA_DIR (default <DATA_DIR> on
-    // Windows), so the runtime honours it too. VCM_CACHE_DIR still wins when both are set,
+    // Data root: scripts and tests already use CUEPOINT_DATA_DIR, so the runtime honours it too. VCM_CACHE_DIR still wins when both are set,
     // because it names the cache directory itself rather than the tree that holds it.
+    const dataRoot = env.CUEPOINT_DATA_DIR ? expandHome(env.CUEPOINT_DATA_DIR) : join(homedir(), 'cuepoint-data');
     const rawCache = env.VCM_CACHE_DIR
         ? expandHome(env.VCM_CACHE_DIR)
-        : env.CUEPOINT_DATA_DIR
-            ? join(expandHome(env.CUEPOINT_DATA_DIR), 'cache')
-            : join(homedir(), '.cache', 'video-context-mcp');
+        : join(dataRoot, 'cache');
     if (!isAbsolute(rawCache)) {
         throw new Error(`VCM_CACHE_DIR must be an absolute path, got: ${rawCache}`);
     }

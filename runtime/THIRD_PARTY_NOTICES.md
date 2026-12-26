@@ -47,3 +47,16 @@ retain the matching upstream source/build information.
   https://huggingface.co/Xenova/all-MiniLM-L6-v2
 
 The model repository revisions are pinned in the package configuration.
+
+## FunASR Paraformer + FSMN-VAD (GGUF, via llama.cpp)
+
+- Runtime binary: `llama-funasr-paraformer.exe` from `modelscope/FunASR`
+  release `runtime-llamacpp-v0.2.6` (Windows x64 AVX2). Source:
+  https://github.com/modelscope/FunASR
+- Models: `paraformer-q8.gguf` (FunAudioLLM/Paraformer-GGUF) and
+  `fsmn-vad.gguf` (FunAudioLLM/fsmn-vad-GGUF). Both are downloaded on demand
+  by `scripts/fetch-funasr-win.ps1` and keep their upstream licenses (Apache-2.0
+  for the FunASR project / model cards; check the model repositories for the
+  exact per-model terms).
+- The runtime uses the ggml/llama.cpp stack, MIT-licensed:
+  https://github.com/ggml-org/llama.cpp

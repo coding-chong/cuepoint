@@ -2,13 +2,13 @@
 /**
  * Move everything that is not code out of the checkout.
  *
- * Why this exists: the checkout was moved from <REPO> to <REPO> and
+ * Why this exists: the checkout was moved to a fresh clone and
  * peek_frame started throwing ENOENT on 69 frames, because frames.path held absolute paths into
  * the old cache. That was fixed by storing relative paths, but the deeper problem stayed — the
  * data lived inside a directory that is meant to be disposable. A git clone should be safe to
  * move, delete and re-clone at any time.
  *
- * So: cache/ models/ bin/ artifacts/ move to CUEPOINT_DATA_DIR (default <DATA_DIR>), and
+ * So: cache/ models/ bin/ artifacts/ move to CUEPOINT_DATA_DIR (default ~/cuepoint-data), and
  * the checkout keeps only code.
  *
  * Same volume means the move is a rename, not a copy — instant regardless of size.
@@ -19,12 +19,13 @@
  */
 import { existsSync, renameSync, mkdirSync, statSync, readdirSync } from 'node:fs';
 import { join, dirname, resolve, relative, isAbsolute } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 // tools/bin rather than bin: the fetched ffmpeg/yt-dlp live one level down.
 export const DATA_SUBDIRS = ['cache', 'models', 'artifacts', 'tools/bin'];
-export const DEFAULT_DATA_ROOT = '<DATA_DIR>';
+export const DEFAULT_DATA_ROOT = join(homedir(), 'cuepoint-data');
 
 /**
  * Decide what to do for each directory, without touching the filesystem.

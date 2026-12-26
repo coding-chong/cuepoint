@@ -14,6 +14,7 @@
 import { join, dirname } from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { homedir } from 'node:os';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -52,7 +53,7 @@ async function main() {
   // fallback to an empty directory would report a perfectly aligned empty store.
   if (!process.env.VCM_CACHE_DIR) {
     const candidates = [
-      join(process.env.CUEPOINT_DATA_DIR ?? '<DATA_DIR>', 'cache'),
+      join(process.env.CUEPOINT_DATA_DIR ?? join(homedir(), 'cuepoint-data'), 'cache'),
       join(ROOT, 'cache'),
     ];
     const found = candidates.find((d) => existsSync(join(d, 'index.sqlite')));

@@ -46,7 +46,7 @@ splits `…以字符串形式传` / `入如果没有用引号标注`. A shorter 
 
 ## This changes what the whitelist can be
 
-P1–P4 in `design.md` all live inside `whisper.js` — they assume whisper-cli is the engine. Using
+P1–P4 in the design notes (historical; not kept in this repo) all live inside `whisper.js` — they assume whisper-cli is the engine. Using
 SenseVoice means replacing the ASR backend, not patching four lines. Options, none free:
 
 1. **Wrapper binary** named `whisper-cli.exe` that translates argv and synthesizes a VTT. Keeps

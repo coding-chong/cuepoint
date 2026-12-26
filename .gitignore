@@ -21,6 +21,7 @@ Thumbs.db
 # secrets
 .env
 .env.*
+!.env.example
 
 # fetched toolchain (run scripts/fetch-ffmpeg-win.ps1)
 tools/bin/

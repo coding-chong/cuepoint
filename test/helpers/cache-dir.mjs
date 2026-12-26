@@ -14,11 +14,12 @@
 import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { homedir } from 'node:os';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 /** Documented default, matching scripts/migrate-data-dir.mjs. */
-export const DEFAULT_DATA_ROOT = '<DATA_DIR>';
+export const DEFAULT_DATA_ROOT = join(homedir(), 'cuepoint-data');
 
 export function resolveCacheDir(env = process.env) {
     const candidates = [];

@@ -1,3 +1,7 @@
+> **Historical / superseded (2026-12-27).** The code now lives in [`runtime/`](../runtime/README.md).
+> References to `dist/`, `scripts/install-cjk-patch.mjs` and old test counts below describe the
+> pre-eject workflow and are kept for the evidence they record, not as current procedure.
+
 # Patches against video-context-mcp
 
 The installed package is a build artifact: `dist/` holds compiled JS with no TypeScript
