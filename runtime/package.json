@@ -1,6 +1,6 @@
 {
   "name": "cuepoint-runtime",
-  "version": "0.8.0-ejected.1",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "Ejected runtime from video-context-mcp 0.8.0. Commit 1 is the pristine upstream build; the patches are applied in the next commit so that git diff shows exactly what changed.",

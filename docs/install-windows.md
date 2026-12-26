@@ -1,3 +1,7 @@
+> **Historical / superseded (2026-12-27).** This page describes the earlier workflow of
+> installing the upstream `@smallthinkingmachines/video-context-mcp` npm package. The code is now
+> in [`runtime/`](../runtime/README.md); see the root README Quickstart for current steps.
+
 # Windows install notes (verified 2026-11-25)
 
 Every item below was observed on a real machine, not copied from a README.
@@ -34,7 +38,7 @@ npm error 404 Not Found - GET https://cdn.npmmirror.com/packages/%40smallthinkin
 
 ## 3. ffmpeg: the server fetches its own — a system copy is optional
 
-`video-context-mcp doctor --json` reports `"toolchain_mode": "managed"` and lists `ytdlp`, `ffmpeg`, `ffprobe` as managed components pinned to specific versions (ffmpeg/ffprobe 8.1.2, yt-dlp 2026.06.09). `setup` provisions them into `C:\Users\Alice\.cache\video-context-mcp`.
+`video-context-mcp doctor --json` reports `"toolchain_mode": "managed"` and lists `ytdlp`, `ffmpeg`, `ffprobe` as managed components pinned to specific versions (ffmpeg/ffprobe 8.1.2, yt-dlp 2026.06.09). `setup` provisions them into `%USERPROFILE%\.cache\video-context-mcp`.
 
 So a system-wide ffmpeg is **not required for the server**. It is only needed by our own validation scripts; point them at the managed binary:
 
@@ -49,7 +53,7 @@ If you do need a system ffmpeg, note the measured throughput on this link (15-se
 | Path | Speed |
 |---|---|
 | direct from GitHub releases | ~16 KB/s |
-| through local proxy (127.0.0.1:7897) | ~288 KB/s (18x) |
+| through a local HTTP proxy | ~288 KB/s (18x) |
 | gyan.dev direct | ~7 KB/s |
 
 Node's built-in `fetch` does not read the system proxy. Set `HTTPS_PROXY` / `HTTP_PROXY` **and** `NODE_USE_ENV_PROXY=1` before running `video-context-mcp setup`, otherwise provisioning crawls or appears to hang at 0%.
@@ -64,14 +68,14 @@ See `docs/decisions.md` D13/D16/D25/D27.
 ## 5. Environment variables that matter
 
 ```powershell
-$env:CUEPOINT_DATA_DIR = 'D:\cuepoint-data'          # data root (cache/ models/ artifacts/ tools/)
-$env:VCM_CACHE_DIR     = 'D:\cuepoint-data\cache'    # optional; wins over CUEPOINT_DATA_DIR
-$env:VCM_FFMPEG_BIN    = 'D:\cuepoint-data\tools\bin\ffmpeg.exe'
-$env:VCM_FFPROBE_BIN   = 'D:\cuepoint-data\tools\bin\ffprobe.exe'
-$env:VCM_YTDLP_BIN     = 'D:\cuepoint-data\tools\bin\yt-dlp.exe'
-$env:VCM_WHISPER_BIN   = 'D:\cuepoint-data\artifacts\funasr-avx2\llama-funasr-paraformer.exe'
-$env:VCM_WHISPER_MODEL = 'D:\cuepoint-data\models\funasr\paraformer-q8.gguf'
-$env:VCM_FUNASR_VAD    = 'D:\cuepoint-data\models\funasr\fsmn-vad.gguf'
+$env:CUEPOINT_DATA_DIR = "$env:USERPROFILE\cuepoint-data"   # data root; defaults to ~/cuepoint-data
+$env:VCM_CACHE_DIR     = "$env:CUEPOINT_DATA_DIR\cache"     # optional; wins over CUEPOINT_DATA_DIR
+$env:VCM_FFMPEG_BIN    = "$env:CUEPOINT_DATA_DIR\tools\bin\ffmpeg.exe"
+$env:VCM_FFPROBE_BIN   = "$env:CUEPOINT_DATA_DIR\tools\bin\ffprobe.exe"
+$env:VCM_YTDLP_BIN     = "$env:CUEPOINT_DATA_DIR\tools\bin\yt-dlp.exe"
+$env:VCM_WHISPER_BIN   = "$env:CUEPOINT_DATA_DIR\artifacts\funasr-avx2\llama-funasr-paraformer.exe"
+$env:VCM_WHISPER_MODEL = "$env:CUEPOINT_DATA_DIR\models\funasr\paraformer-q8.gguf"
+$env:VCM_FUNASR_VAD    = "$env:CUEPOINT_DATA_DIR\models\funasr\fsmn-vad.gguf"
 ```
 
 Changing the embedding model changes vector dimensionality; the vector table must be cleared and

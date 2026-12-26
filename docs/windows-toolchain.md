@@ -1,3 +1,7 @@
+> **Historical / superseded (2026-12-27).** This page describes the earlier workflow of
+> installing the upstream `@smallthinkingmachines/video-context-mcp` npm package. The code is now
+> in [`runtime/`](../runtime/README.md); see the root README Quickstart for current steps.
+
 # Windows toolchain findings (measured 2026-11-25)
 
 Hard-won facts from getting `video-context-mcp` (v0.8.0) to accept a locally supplied ffmpeg/ffprobe on a machine with a slow GitHub link.
@@ -68,11 +72,11 @@ curl.exe -L --retry 10 --retry-all-errors -o ff812.zip `
 
 ## 3. Node's fetch ignores the system proxy
 
-`video-context-mcp setup` uses Node's own HTTP client. On a machine where the system proxy is `127.0.0.1:7897`:
+`video-context-mcp setup` uses Node's own HTTP client. On a machine with a system HTTP proxy:
 
 ```powershell
-$env:HTTP_PROXY  = 'http://127.0.0.1:7897'
-$env:HTTPS_PROXY = 'http://127.0.0.1:7897'
+$env:HTTP_PROXY  = 'http://127.0.0.1:<port>'
+$env:HTTPS_PROXY = 'http://127.0.0.1:<port>'
 $env:NODE_USE_ENV_PROXY = '1'
 ```
 

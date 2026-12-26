@@ -1,7 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveCacheDir, resolveDataRoot, missingStoreMessage } from './helpers/cache-dir.mjs';
@@ -65,7 +66,10 @@ const text = (res) => res?.result?.content?.[0]?.text ?? '';
 before(async () => {
   assert.ok(existsSync(ENTRY), 'runtime entry must exist');
   const dataRoot = resolveDataRoot();
-  const env = { ...process.env, VCM_CACHE_DIR: REAL_CACHE };
+  // Without a real store, point the server at a throwaway dir so it does not create
+  // cache/ inside the checkout (which the no-data-inside-the-checkout invariant forbids).
+  const spawnCache = HAS_INDEX ? REAL_CACHE : mkdtempSync(join(tmpdir(), 'cuepoint-e2e-'));
+  const env = { ...process.env, VCM_CACHE_DIR: spawnCache };
   if (dataRoot.dir) {
     const ff = join(dataRoot.dir, 'tools', 'bin', 'ffmpeg.exe');
     if (existsSync(ff)) env.VCM_FFMPEG_BIN = ff;
