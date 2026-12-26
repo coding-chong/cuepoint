@@ -26,3 +26,6 @@ Thumbs.db
 # fetched toolchain (run scripts/fetch-ffmpeg-win.ps1)
 tools/bin/
 tools/*.zip
+
+# gh CLI state written into cwd
+.local/
