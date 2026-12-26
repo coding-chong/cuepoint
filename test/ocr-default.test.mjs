@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-const DIST = 'file:///' + process.env.APPDATA.replace(/\\/g, '/') + '/npm/node_modules/@smallthinkingmachines/video-context-mcp/dist';
-const { loadConfig } = await import(DIST + '/config.js');
+import { loadConfig } from '../runtime/config.js';
 
 /**
  * OCR is a separate concern from keyframes and must default to off.

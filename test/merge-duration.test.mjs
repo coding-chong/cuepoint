@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-const DIST = 'file:///' + process.env.APPDATA.replace(/\\/g, '/') + '/npm/node_modules/@smallthinkingmachines/video-context-mcp/dist';
-const { mergeCues } = await import(DIST + '/pipeline/vtt.js');
+import { mergeCues } from '../runtime/pipeline/vtt.js';
 
 /**
  * A character cap is not a duration cap. On a real 30-minute Chinese talk, 80

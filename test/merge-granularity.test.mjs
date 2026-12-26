@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-const DIST = 'file:///' + process.env.APPDATA.replace(/\\/g, '/') + '/npm/node_modules/@smallthinkingmachines/video-context-mcp/dist';
-const { mergeCues } = await import(DIST + '/pipeline/vtt.js');
+import { mergeCues } from '../runtime/pipeline/vtt.js';
 
 /**
  * The merge threshold decides the unit the model greps. At 300 characters of Chinese

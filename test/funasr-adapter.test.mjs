@@ -14,8 +14,7 @@ import {
   FUNASR_ALLOWED_FLAGS,
 } from '../runtime/funasr-adapter.js';
 
-const DIST = 'file:///' + process.env.APPDATA.replace(/\\/g, '/') + '/npm/node_modules/@smallthinkingmachines/video-context-mcp/dist';
-const { parseVtt } = await import(DIST + '/pipeline/vtt.js');
+import { parseVtt } from '../runtime/pipeline/vtt.js';
 
 const SRT = [
   '1',

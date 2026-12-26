@@ -1272,3 +1272,39 @@ Choices worth keeping:
 
 The cells locate a moment; they cannot resolve small on-screen text. Two tiers is not a
 limitation to fix, it is the shape of the tool.
+
+---
+
+## D36 — Shots for navigation, and tool descriptions that are read by a model
+
+`list_shots` (76ac5db) answers a question the keyframe table cannot: where the picture actually
+changes. Keyframes are rate-limited (one per 10 s) because they cost disk; cuts are stored in
+full (118 rows for the 30-minute recording) because they cost only timestamps. Shots are text
+only — the caller computes the previous/next shot from the list — and detection is cached per
+video after the first decode pass. Below 1500 ms consecutive boundaries merge, because a burst
+of panel changes is one transition.
+
+The first version of the tool shipped with a syntax error: a stray apostrophe in its
+description string ended the literal, so the module failed to parse and the whole server exited
+on import (4256a69). Unit tests passed because they imported `pipeline/shots.js` and never
+loaded the tool module. The lesson is structural: a tool that is never called through the real
+MCP surface is not tested. The e2e test now asserts the full 13-tool list and actually calls
+`list_shots` and `sample_frames`.
+
+Review fixes (2026-12-26):
+- `search_videos` description: an inserted sentence had landed inside "over both … and …",
+  breaking the first line a calling model reads. Rewritten as one coherent paragraph.
+- `peek_frame` description still said "nearest keyframe"; it now says what it does since
+  d258510 (exact extraction when no keyframe is within 15 s).
+- `peek_frame` and `crop_region` reported the stored keyframe's width/height even when the
+  served image came from an exact extraction or a re-encode. Both now read the dimensions of
+  the bytes actually served (a tiny JPEG SOF parser in `pipeline/frames.js`).
+- `crop_region` on an exact-extracted frame used the keyframe's dimensions for the crop
+  rectangle; it now uses the extracted frame's own size, and reports the exact timestamp/class.
+- `config.js` now honours `CUEPOINT_DATA_DIR` (cache = `<root>/cache`) with `VCM_CACHE_DIR`
+  still taking precedence; previously only the scripts and tests read it, so the documented
+  variable alone silently fell back to `~/.cache/video-context-mcp`.
+- Tests no longer build a path from `process.env.APPDATA` (crashed the whole suite when the
+  variable was absent); they resolve `runtime/node_modules` first via `test/helpers/sqlite.mjs`.
+- `migration.test.mjs` expected schema version 9 while the runtime is at 10 (relative frame
+  paths); updated to 10.

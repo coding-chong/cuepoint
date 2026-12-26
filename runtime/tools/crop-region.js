@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { VcmError, toToolError } from '../errors.js';
-import { cropFrame, extractFrameAt, resolveFramePath } from '../pipeline/frames.js';
+import { cropFrame, extractFrameAt, jpegSize, resolveFramePath } from '../pipeline/frames.js';
 import { existsSync } from 'node:fs';
 import { formatMs, parseTimestamp } from '../utils/time.js';
 import { frameOcrBlocks, getVideoRow, imageContent, ingestStateNote, nearestFrame, } from './shared.js';
@@ -55,11 +55,19 @@ export function handler(deps) {
                 ? await extractFrameAt(deps.config, recording, tsMs, { width: null })
                 : null;
             const sourcePath = exactPath ?? resolveFramePath(deps.config, frame.path);
+            // The frame being cropped is not always the stored keyframe: an exact extraction can
+            // have a different resolution, and bbox coordinates are normalized to THAT image.
+            let cropW = frame.width;
+            let cropH = frame.height;
+            if (exactPath) {
+                const size = jpegSize(readFileSync(exactPath));
+                if (size) { cropW = size.width; cropH = size.height; }
+            }
             // Unique name: concurrent crops of the same frame must not collide.
             const tmpPath = join(tmpdir(), `vcm-crop-${process.pid}-${++tmpCounter}.jpg`);
             let base64;
             try {
-                await cropFrame(sourcePath, tmpPath, frame.width, frame.height, [x0, y0, x1, y1], deps.config);
+                await cropFrame(sourcePath, tmpPath, cropW, cropH, [x0, y0, x1, y1], deps.config);
             }
             catch (err) {
                 if (exactPath) rmSync(exactPath, { force: true });
@@ -85,9 +93,9 @@ export function handler(deps) {
                 structuredContent: {
                     video_id: row.id,
                     requested_timestamp_seconds: tsMs / 1000,
-                    frame_timestamp_seconds: frame.ts_ms / 1000,
+                    frame_timestamp_seconds: (exactPath ? tsMs : frame.ts_ms) / 1000,
                     bbox: [x0, y0, x1, y1],
-                    class: frame.class,
+                    class: exactPath ? null : frame.class,
                     ocr: inRegion.map((block) => ({ text: block.text, conf: block.conf })),
                 },
             };

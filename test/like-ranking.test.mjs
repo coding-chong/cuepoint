@@ -1,10 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const Database = (await import(
-  'file:///' + process.env.APPDATA.replace(/\\/g, '/') +
-  '/npm/node_modules/@smallthinkingmachines/video-context-mcp/node_modules/better-sqlite3/lib/index.js'
-)).default;
+import { loadBetterSqlite3 } from './helpers/sqlite.mjs';
+const Database = await loadBetterSqlite3();
 import { escapeLike } from '../runtime/normalize.js';
 import { routeQuery } from '../runtime/query-route.js';
 

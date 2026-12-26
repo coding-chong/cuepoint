@@ -234,4 +234,19 @@ export async function cropFrame(srcPath, destPath, frameW, frameH, bbox, config)
         destPath,
     ], config, IMAGE_OP_TIMEOUT_MS);
 }
+
+/** Read width/height from a JPEG's SOF segment without decoding pixels. */
+export function jpegSize(buf) {
+    let i = 2;
+    while (i + 9 < buf.length) {
+        if (buf[i] !== 0xFF) break;
+        const marker = buf[i + 1];
+        const len = buf.readUInt16BE(i + 2);
+        if (marker >= 0xC0 && marker <= 0xCF && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
+            return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+        }
+        i += 2 + len;
+    }
+    return null;
+}
 //# sourceMappingURL=frames.js.map
